@@ -121,21 +121,43 @@ class Store:
                     pass  # a broken listener must never lose the event
         return row
 
-    def get_meta(self, key: str, default=None):
+    # ---------- persistent key/value state ----------
+
+    def get_state(self, kind: str, key: str, default=None):
         with self._lock:
             row = self._db.execute(
-                "SELECT value FROM snapshots WHERE kind='meta' AND key=?", (key,)).fetchone()
+                "SELECT value FROM snapshots WHERE kind=? AND key=?", (kind, key)).fetchone()
         return row["value"] if row else default
 
-    def set_meta(self, key: str, value) -> None:
+    def set_state(self, kind: str, key: str, value) -> None:
         ts = now_iso()
         with self._lock:
             self._db.execute(
                 "INSERT INTO snapshots (kind,key,value,first_seen,last_seen) "
-                "VALUES ('meta',?,?,?,?) ON CONFLICT(kind,key) DO UPDATE "
+                "VALUES (?,?,?,?,?) ON CONFLICT(kind,key) DO UPDATE "
                 "SET value=excluded.value, last_seen=excluded.last_seen",
-                (key, str(value), ts, ts))
+                (kind, key, str(value), ts, ts))
             self._db.commit()
+
+    def get_meta(self, key: str, default=None):
+        return self.get_state("meta", key, default)
+
+    def set_meta(self, key: str, value) -> None:
+        self.set_state("meta", key, value)
+
+    def remember(self, namespace: str, key: str) -> bool:
+        """Record (namespace, key) as seen. True only the first time it is ever seen.
+
+        This is how "has this process ever contacted this host before" is answered without
+        scanning history on every connection.
+        """
+        ts = now_iso()
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO snapshots (kind,key,value,first_seen,last_seen) "
+                "VALUES (?,?,'',?,?)", (f"seen:{namespace}", key, ts, ts))
+            self._db.commit()
+            return cur.rowcount == 1
 
     def _write_csv(self, row: dict) -> None:
         """Append to history/matrix-YYYY-MM.csv, flushed per row.
@@ -236,6 +258,31 @@ class Store:
                 "alerts": rows(
                     "SELECT * FROM events WHERE severity='high' ORDER BY id DESC LIMIT 10"),
             }
+
+    def state_count(self, kind: str) -> int:
+        with self._lock:
+            return self._db.execute(
+                "SELECT COUNT(*) c FROM snapshots WHERE kind=?", (kind,)).fetchone()["c"]
+
+    def count(self, **eq) -> int:
+        """COUNT(*) with equality filters on known columns. Unknown keys are ignored."""
+        cols = [k for k in eq if k in FIELDS]
+        sql = "SELECT COUNT(*) c FROM events"
+        if cols:
+            sql += " WHERE " + " AND ".join(f"{c}=?" for c in cols)
+        with self._lock:
+            return self._db.execute(sql, [eq[c] for c in cols]).fetchone()["c"]
+
+    def counts_by_hour(self, hour_key: str) -> dict[str, int]:
+        """Event counts per source for one UTC hour, e.g. hour_key='2026-07-26T14'."""
+        with self._lock:
+            return {r["source"]: r["c"] for r in self._db.execute(
+                "SELECT source, COUNT(*) c FROM events WHERE substr(ts_utc,1,13)=? "
+                "GROUP BY source", (hour_key,))}
+
+    def first_event_ts(self) -> str | None:
+        with self._lock:
+            return self._db.execute("SELECT MIN(ts_utc) t FROM events").fetchone()["t"]
 
     def prune(self, days: int) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")

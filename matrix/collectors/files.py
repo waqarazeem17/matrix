@@ -47,6 +47,12 @@ class _Handler(FileSystemEventHandler):
             pass
         if kind in ("created", "modified") and _is_removable(path):
             kind = "removable_write"
+            # A document copied to a USB stick is routine; a keyfile or a passport scan is
+            # the thing you actually want to be told about.
+            score, why = rules.sensitivity(path)
+            if score >= 2:
+                kw.setdefault("severity", "high")
+                kw["detail"] = {"sensitive": why}
         self.store.add_event("files", kind, path=path, bytes=size, **kw)
 
     def on_created(self, event):

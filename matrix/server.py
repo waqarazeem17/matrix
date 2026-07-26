@@ -111,12 +111,15 @@ class Handler(BaseHTTPRequestHandler):
     def _settings(self) -> dict:
         cfg = self.ctx["cfg"]
         sup = self.ctx.get("supervisor")
+        analyzer = self.ctx.get("analyzer")
         return {
             "values": {k: sorted(cfg[k]) if isinstance(cfg[k], (set, list)) else cfg[k]
                        for k in config.EDITABLE if k in cfg},
             "collectors_available": config.COLLECTORS,
             "catalog": rules.catalog(),
             "running": sorted(sup.running) if sup else [],
+            "analysis_warm": bool(analyzer and analyzer.warm()),
+            "analysis_warmup_hours": cfg.get("analysis_warmup_hours", 24),
             "startup_enabled": startup.status() is not None,
             "startup_command": startup.command(),
             "config_path": str(config.CONFIG_PATH),

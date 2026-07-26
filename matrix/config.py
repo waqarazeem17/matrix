@@ -51,6 +51,16 @@ DEFAULTS: dict = {
         "telegram.exe", "discord.exe", "slack.exe", "whatsapp.exe", "teams.exe",
     ],
     "correlate_window_sec": 60,
+
+    # --- behavioural analysis (matrix/analyze.py) ---
+    "analysis": True,
+    # Nothing is called anomalous until Matrix has watched for this long: on a fresh
+    # install every destination is novel and every hour is a record.
+    "analysis_warmup_hours": 24,
+    "novelty_min_dests": 5,     # distinct destinations a process needs before novelty counts
+    "spike_sigma": 4.0,         # deviations above the hour-of-day mean to flag
+    "spike_min_events": 30,     # absolute floor, so 3-vs-0 is not "a spike"
+    "spike_min_hours": 5,       # days of that hour observed before flagging it
 }
 
 
@@ -99,6 +109,9 @@ EDITABLE = {
     "retention_days": lambda v: max(1, min(3650, int(v))),
     "procs_log_all": lambda v: bool(v),
     "watch_removable": lambda v: bool(v),
+    "analysis": lambda v: bool(v),
+    "spike_sigma": lambda v: max(1.0, min(10.0, float(v))),
+    "novelty_min_dests": lambda v: max(0, min(1000, int(v))),
 }
 
 

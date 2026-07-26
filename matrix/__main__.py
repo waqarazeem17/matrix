@@ -11,7 +11,7 @@ import threading
 import time
 import webbrowser
 
-from . import config, notify, rules, server, supervisor, store as store_mod
+from . import analyze, config, notify, rules, server, supervisor, store as store_mod
 
 
 def main(argv=None) -> int:
@@ -30,13 +30,19 @@ def main(argv=None) -> int:
     store.subscribe(notify.Notifier(cfg).on_event)
     store.subscribe(rules.Correlator(store, cfg).on_event)
 
+    # Subscribed rather than supervised: it reads cfg["analysis"] live, so the settings
+    # checkbox turns it off without any thread juggling.
+    analyzer = analyze.Analyzer(store, cfg)
+    store.subscribe(analyzer.on_event)
+    analyzer.start()
+
     sup = supervisor.Supervisor(store, cfg)
     running = sup.apply(cfg["collectors"])
 
     threading.Thread(target=_retention_loop, args=(store, cfg), daemon=True,
                      name="retention").start()
 
-    httpd = server.serve(store, cfg, {"supervisor": sup})
+    httpd = server.serve(store, cfg, {"supervisor": sup, "analyzer": analyzer})
     url = f"http://127.0.0.1:{cfg['port']}/"
     store.add_event("system", "start", detail={
         "url": url, "watch_dirs": cfg["watch_dirs"],
@@ -59,6 +65,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        analyzer.stop()
         sup.stop_all()
         httpd.shutdown()
         store.close()

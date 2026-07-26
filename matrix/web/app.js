@@ -6,6 +6,7 @@ const TABS = [
   { label: "DOWNLOADS", source: "downloads" },
   { label: "NETWORK",   source: "network" },
   { label: "UPLOADS",   source: "correlate" },
+  { label: "ANALYSIS",  source: "analysis" },
   { label: "SECURITY",  source: "persistence,devices,procs" },
   { label: "SYSMON",    source: "sysmon" },
   { label: "SETTINGS",  settings: true },
@@ -18,6 +19,11 @@ const esc = (s) => String(s).replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 let active = 0;
+
+// Rows with nothing in path/url (volume spikes, settings changes) carry their meaning in
+// detail, which is a plain string for those. JSON details are left to the hover title.
+const plain = (detail) =>
+  !detail || detail.startsWith("{") || detail.startsWith("[") ? "" : detail;
 
 const fmtBytes = (n) => {
   if (n === null || n === undefined || n === "") return "";
@@ -98,7 +104,7 @@ function renderRows(rows) {
         inferred ? '<span class="guess">inferred</span>' : ""}</td>
       <td><span class="tag sev-${esc(r.severity)}">${esc(r.severity)}</span></td>
       <td>${esc(r.process_name || "")}</td>
-      <td class="path">${esc(r.url || r.path || "")}</td>
+      <td class="path">${esc(r.url || r.path || plain(r.detail))}</td>
       <td class="dest">${esc(dest)}</td>
       <td class="num">${fmtBytes(r.bytes)}</td>
     </tr>`;
@@ -170,6 +176,14 @@ async function loadSettings() {
   $("s-procsall").checked = !!v.procs_log_all;
   $("s-removable").checked = !!v.watch_removable;
   $("s-retention").value = v.retention_days;
+  $("s-analysis").checked = !!v.analysis;
+  $("s-sigma").value = v.spike_sigma;
+  $("s-mindests").value = v.novelty_min_dests;
+  $("s-warm").textContent = settingsData.analysis_warm
+    ? "Baseline is warm — anomalies are being flagged."
+    : `Still learning: nothing is flagged until Matrix has watched for ` +
+      `${settingsData.analysis_warmup_hours}h, and hour-of-day baselines need ` +
+      `several days to mean anything.`;
   $("s-path").textContent = "saved to " + settingsData.config_path;
   $("s-status").textContent = "";
 
@@ -221,6 +235,9 @@ async function saveSettings() {
     procs_log_all: $("s-procsall").checked,
     watch_removable: $("s-removable").checked,
     retention_days: Number($("s-retention").value),
+    analysis: $("s-analysis").checked,
+    spike_sigma: Number($("s-sigma").value),
+    novelty_min_dests: Number($("s-mindests").value),
   };
   $("s-status").textContent = "saving…";
   try {

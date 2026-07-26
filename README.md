@@ -92,6 +92,38 @@ Everything below is editable from the dashboard's **Settings** tab, which writes
 Only `port` needs a restart, and the tab tells you so. Hand-written keys in `config.toml`
 survive a save — the file is merged, not regenerated.
 
+### Behaviour analysis
+
+Three signals derived from the history Matrix has already collected — plain statistics over
+SQLite, no dependencies, no model, no training step. Nothing here is called AI, because none
+of it is.
+
+**Sensitive-file weighting.** A keyword and extension table (`rules.sensitivity`) scores a
+path. `passport_scan.pdf`, `id_rsa`, `vault.kdbx` and `bank statement.pdf` score as
+sensitive; `holiday.jpg` and `project_backup.zip` do not. Two weights, so one strong word is
+enough but one weak word is not. When a *sensitive* file is the one correlated with an
+upload, or the one written to a USB stick, the event is escalated to **high** — which is what
+makes the upload correlation worth a notification at all.
+
+**Destination novelty** (`analysis/novel_destination`, medium). The first time a given
+process contacts a given destination. Two things stop it being useless:
+
+- Destinations collapse to their last two labels (`googlevideo.com`) or the IP's `/24`.
+  Full hostnames are worthless here — CDNs mint a new one per request, so everything would
+  look novel forever.
+- Browsers and OS telemetry are exempt. They legitimately contact new hosts constantly; the
+  real signal is `some-tool.exe` reaching somewhere it never has.
+
+**Volume baselining** (`analysis/volume_spike`, high). An hour-of-day EWMA per source, so
+400 file writes at 03:00 is measured against what 03:00 normally looks like *on this PC*
+rather than a fixed threshold. Guarded by an absolute floor (30 events) and a standard
+deviation floor, so a normally-dead hour doesn't fire on a single event.
+
+Both are gated on a warm-up (24h by default) and, for spikes, on 5 observations of that
+hour-of-day. On a fresh install every destination is novel and every hour is a record —
+alerting from an empty baseline would mean alerting on everything for the first week. The
+settings tab shows whether the baseline is warm yet.
+
 ### What triggers a toast
 
 Only `medium` and above by default, capped at 3/minute with the overflow coalesced into
@@ -105,7 +137,8 @@ toast_max_per_min = 3
 
 High severity, i.e. what actually wakes you up: something added itself to startup, a mass
 file deletion (25+ in a minute), a process running from Temp or unsigned, a double
-extension like `invoice.pdf.exe`.
+extension like `invoice.pdf.exe`, a sensitive file correlated with an upload or copied to a
+USB stick, and an activity volume far outside normal for that hour.
 
 ## Data
 
@@ -131,6 +164,13 @@ procs_log_all = true        # false = only record processes that look suspicious
 retention_days = 90
 collectors = ["files", "network", "downloads", "persistence", "devices", "procs", "sysmon"]
 mute = ["downloads/download", "procs"]   # silence toasts; still recorded
+
+analysis = true             # novel destinations + volume spikes
+analysis_warmup_hours = 24  # nothing is flagged before this much observation
+novelty_min_dests = 5       # destinations a process needs before novelty counts
+spike_sigma = 4.0           # deviations above the hour-of-day mean
+spike_min_events = 30       # absolute floor, so 3-vs-0 is not a spike
+spike_min_hours = 5         # days of that hour observed before flagging
 ```
 
 Whole-profile watching is possible but drowns in `AppData` churn, hence the defaults.

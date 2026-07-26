@@ -118,6 +118,116 @@ def test_correlator(tmp: Path) -> None:
     print("ok  upload correlation")
 
 
+def test_sensitivity() -> None:
+    assert rules.is_sensitive(r"C:\u\Documents\passport_scan.pdf")
+    assert rules.is_sensitive(r"C:\u\bank statement 2024.pdf")
+    assert rules.is_sensitive(r"C:\u\.ssh\id_rsa")
+    assert rules.is_sensitive(r"C:\u\vault.kdbx")
+    assert rules.is_sensitive("C:/u/project/.env"), "forward slashes must normalise"
+    assert rules.is_sensitive(r"C:\u\TaxReturn.docx"), "matching is case-insensitive"
+
+    assert not rules.is_sensitive(r"C:\u\Pictures\holiday.jpg")
+    assert not rules.is_sensitive(r"C:\u\notes.txt")
+    assert not rules.is_sensitive(None)
+    # a weak hint alone must not clear the bar, or every game save becomes an incident
+    assert not rules.is_sensitive(r"C:\games\save01.dat")
+    assert rules.sensitivity(r"C:\wallet.dat")[0] >= 2, "weak ext + strong word does clear it"
+
+    score, why = rules.sensitivity(r"C:\u\passport.pem")
+    assert score >= 4 and len(why) == 2, (score, why)
+    print("ok  sensitive-file scoring")
+
+
+def test_dest_key() -> None:
+    # CDN hostnames rotate per request; without collapsing them everything looks novel
+    assert rules.dest_key("r3---sn-8pxuuxa.googlevideo.com", None) == "googlevideo.com"
+    assert rules.dest_key("drive.google.com", None) == "google.com"
+    assert rules.dest_key("localhost", None) == "localhost"
+    assert rules.dest_key(None, "142.250.190.78") == "142.250.190.0/24"
+    assert rules.dest_key(None, "2404:6800:4009:820::200e").endswith("::/64")
+    assert rules.dest_key(None, None) is None
+    print("ok  destination keys")
+
+
+def test_novelty(tmp: Path) -> None:
+    from matrix.analyze import Analyzer
+
+    cfg = {"analysis": True, "novelty_min_dests": 3, "analysis_warmup_hours": 24}
+    store = new_store(tmp)
+    an = Analyzer(store, cfg)
+    store.subscribe(an.on_event)
+
+    def connect(proc, ip):
+        store.add_event("network", "connect", process_name=proc, dest_ip=ip, dest_port=443)
+
+    an._warm = False
+    connect("sync.exe", "10.0.0.1")
+    assert store.query(source="analysis") == [], "nothing is novel during warm-up"
+
+    an._warm = True  # pretend Matrix has been running a day
+    for i in range(2):  # 3 destinations known in total, counting the warm-up one
+        connect("sync.exe", f"203.0.{i}.5")
+    assert store.query(source="analysis") == [], \
+        "a process needs a profile before a deviation from it means anything"
+
+    connect("sync.exe", "198.51.100.7")
+    hits = store.query(source="analysis")
+    assert len(hits) == 1 and hits[0]["kind"] == "novel_destination", hits
+
+    connect("sync.exe", "198.51.100.7")
+    assert len(store.query(source="analysis")) == 1, "a known destination is not novel twice"
+
+    # different host, same /24 -> same key, still not novel
+    connect("sync.exe", "198.51.100.99")
+    assert len(store.query(source="analysis")) == 1, "novelty is per /24, not per address"
+
+    for i in range(20):
+        connect("chrome.exe", f"192.0.{i}.1")
+    assert len(store.query(source="analysis")) == 1, "browsers are exempt by design"
+
+    cfg["analysis"] = False
+    connect("sync.exe", "1.1.1.1")
+    assert len(store.query(source="analysis")) == 1, "the settings toggle applies live"
+    store.close()
+    print("ok  destination novelty")
+
+
+def test_volume_spike(tmp: Path) -> None:
+    from matrix import analyze
+
+    cfg = {"analysis": True, "spike_sigma": 4.0, "spike_min_events": 30,
+           "spike_min_hours": 5, "analysis_warmup_hours": 0}
+    store = new_store(tmp)
+    an = analyze.Analyzer(store, cfg)
+
+    key = "files|03"
+    for _ in range(5):  # five quiet days at 03:00, no events in that hour
+        an._check_hour("2026-07-01T03")
+    base = an._baseline(key)
+    assert base["n"] == 5 and base["mean"] < 1, base
+
+    # now a burst in that hour
+    for i in range(60):
+        store.add_event("files", "created", path=f"f{i}", ts_utc="2026-07-06T03:30:00+00:00")
+    an._check_hour("2026-07-06T03")
+    spikes = store.query(source="analysis", kind="volume_spike")
+    assert len(spikes) == 1, spikes
+    assert "files" in spikes[0]["detail"] and "60 events" in spikes[0]["detail"]
+    assert spikes[0]["severity"] == "high"
+
+    # the same burst is now part of normal, and a small hour never trips the floor
+    for i in range(10):
+        store.add_event("files", "created", path=f"g{i}", ts_utc="2026-07-07T03:30:00+00:00")
+    an._check_hour("2026-07-07T03")
+    assert len(store.query(source="analysis", kind="volume_spike")) == 1, \
+        "10 events must not spike regardless of baseline -- below the absolute floor"
+
+    assert analyze._shift_hour("2026-07-06T23", 1) == "2026-07-07T00", "hour rollover"
+    assert analyze._shift_hour("2026-01-01T00", -1) == "2025-12-31T23"
+    store.close()
+    print("ok  volume baselining")
+
+
 def test_notifier_gate() -> None:
     cfg = {"toast_min_severity": "medium", "toast_max_per_min": 2, "mute": []}
     n = notify.Notifier(cfg)
@@ -241,7 +351,11 @@ if __name__ == "__main__":
         test_snapshot_diff(tmp / "b")
         test_correlator(tmp / "c")
         test_config_save(tmp / "d")
+        test_novelty(tmp / "e")
+        test_volume_spike(tmp / "f")
     test_notifier_gate()
     test_settings_validation()
+    test_sensitivity()
+    test_dest_key()
     test_pure_helpers()
     print("\nall checks passed")

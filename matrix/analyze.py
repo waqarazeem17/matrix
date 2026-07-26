@@ -1,0 +1,167 @@
+"""Behavioural analysis over the events Matrix has already recorded.
+
+Two signals, both plain statistics over the existing SQLite history -- no dependencies, no
+model, no training step:
+
+  1. Destination novelty -- the first time a given process contacts a given destination.
+  2. Volume baselining   -- an hour-of-day EWMA per source, so "400 file writes at 03:00"
+                            is measured against what 03:00 normally looks like on this PC.
+
+Both are deliberately slow to start. Novelty needs a profile before it can call anything
+novel, and an hour-of-day baseline needs several days before it means much; alerting from
+an empty baseline would just mean alerting on everything for the first week. The warm-up
+gates below are the honest version of that, not timidity.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from math import sqrt
+
+from . import rules
+from .collectors import Poller
+
+HOUR_FMT = "%Y-%m-%dT%H"
+EWMA_ALPHA = 0.3
+# A source that is normally dead must not get a zero-width threshold, or a single event
+# in a quiet hour reads as an infinite-sigma anomaly.
+STD_FLOOR = 3.0
+MAX_CATCHUP_HOURS = 48  # after downtime, don't grind through months of history
+
+# Sources whose volume is either self-referential or not behavioural.
+SKIP_SOURCES = {"analysis", "system"}
+
+
+def _hour_key(dt: datetime) -> str:
+    return dt.strftime(HOUR_FMT)
+
+
+def _shift_hour(hour_key: str, hours: int) -> str:
+    dt = datetime.strptime(hour_key, HOUR_FMT).replace(tzinfo=timezone.utc)
+    return _hour_key(dt + timedelta(hours=hours))
+
+
+class Analyzer(Poller):
+    """Subscribed to the store for novelty, and polled for hourly volume checks."""
+
+    interval = 300.0
+
+    def __init__(self, store, cfg):
+        super().__init__(store, cfg)
+        self._known_dests: dict[str, int] = {}
+        self._warm = False
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.cfg.get("analysis", True))
+
+    def warm(self) -> bool:
+        """True once Matrix has been collecting long enough to have a notion of 'usual'."""
+        if self._warm:
+            return True
+        first = self.store.first_event_ts()
+        if not first:
+            return False
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(first)
+        self._warm = age >= timedelta(hours=self.cfg.get("analysis_warmup_hours", 24))
+        return self._warm
+
+    # ---------- 1. destination novelty ----------
+
+    def on_event(self, row: dict) -> None:
+        if self.enabled and (row["source"], row["kind"]) in rules.Correlator.CONN_KINDS:
+            self._check_destination(row)
+
+    def _check_destination(self, row: dict) -> None:
+        name = row.get("process_name")
+        if not name or name.lower() in rules.NOISY_DEST_PROCS:
+            return
+        dest = rules.dest_key(row.get("dest_host"), row.get("dest_ip"))
+        if not dest:
+            return
+
+        namespace = f"dest:{name.lower()}"
+        known = self._known_dests.get(namespace)
+        if known is None:
+            known = self.store.state_count(f"seen:{namespace}")
+        first_time = self.store.remember(namespace, dest)
+        self._known_dests[namespace] = known + (1 if first_time else 0)
+
+        # `known` is the count *before* this destination, i.e. how well we knew this
+        # process's habits at the moment it did something new.
+        if not first_time or not self.warm():
+            return
+        if known < self.cfg.get("novelty_min_dests", 5):
+            return  # too new to have habits worth deviating from
+        self.store.add_event(
+            "analysis", "novel_destination",
+            pid=row.get("pid"), process_name=name, process_path=row.get("process_path"),
+            dest_host=row.get("dest_host"), dest_ip=row.get("dest_ip"),
+            dest_port=row.get("dest_port"),
+            detail=(f"{name} contacted {dest} for the first time; "
+                    f"{known} other destinations known for it"),
+        )
+
+    # ---------- 2. hour-of-day volume baselining ----------
+
+    def poll(self) -> None:
+        if not self.enabled:
+            return
+        current = _hour_key(datetime.now(timezone.utc))
+        last = self.store.get_meta("analysis_hour")
+        if not last:
+            # Start from the previous hour: the current one is still filling up, and
+            # history before now was recorded under who-knows-what settings.
+            self.store.set_meta("analysis_hour", _shift_hour(current, -1))
+            return
+        hour = _shift_hour(last, 1)
+        for _ in range(MAX_CATCHUP_HOURS):
+            if hour >= current:  # lexical compare is chronological for this format
+                break
+            self._check_hour(hour)
+            self.store.set_meta("analysis_hour", hour)
+            hour = _shift_hour(hour, 1)
+
+    def _check_hour(self, hour_key: str) -> None:
+        counts = self.store.counts_by_hour(hour_key)
+        hour_of_day = hour_key[-2:]
+        sigma = float(self.cfg.get("spike_sigma", 4.0))
+        floor = int(self.cfg.get("spike_min_events", 30))
+        min_hours = int(self.cfg.get("spike_min_hours", 5))
+
+        # Iterate every known source, not just the ones with events: an hour with zero
+        # file activity is information, and dropping it biases the mean upward.
+        for source in sorted(set(rules.catalog()) - SKIP_SOURCES):
+            observed = counts.get(source, 0)
+            key = f"{source}|{hour_of_day}"
+            state = self._baseline(key)
+            n, mean, var = state["n"], state["mean"], state["var"]
+
+            if n >= min_hours and observed >= floor:
+                std = max(sqrt(max(var, 0.0)), STD_FLOOR)
+                threshold = mean + sigma * std
+                if observed > threshold:
+                    self.store.add_event(
+                        "analysis", "volume_spike",
+                        detail=(f"{source}: {observed} events in the {hour_of_day}:00 UTC "
+                                f"hour, versus a usual {mean:.1f} (+/-{std:.1f}) "
+                                f"over {n} days"),
+                    )
+
+            # EWMA after the check, so an anomaly is judged against the old normal.
+            if n == 0:
+                new_mean, new_var = float(observed), 0.0
+            else:
+                new_mean = mean + EWMA_ALPHA * (observed - mean)
+                new_var = (1 - EWMA_ALPHA) * var + EWMA_ALPHA * (observed - new_mean) ** 2
+            self.store.set_state("baseline", key, json.dumps(
+                {"n": n + 1, "mean": new_mean, "var": new_var}))
+
+    def _baseline(self, key: str) -> dict:
+        raw = self.store.get_state("baseline", key)
+        if not raw:
+            return {"n": 0, "mean": 0.0, "var": 0.0}
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return {"n": 0, "mean": 0.0, "var": 0.0}

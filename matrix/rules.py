@@ -6,6 +6,7 @@ confined to this file and everything it emits is stamped confidence='inferred'.
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections import deque
 from fnmatch import fnmatch
@@ -17,6 +18,112 @@ SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
 EXEC_EXTS = {
     ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".vbe", ".js",
     ".jse", ".wsf", ".wsh", ".hta", ".jar", ".reg", ".lnk", ".dll", ".cpl", ".msc",
+}
+
+# ---------- sensitive file scoring ----------
+# Not machine learning, and not described as such: a keyword table. It exists because
+# "a file moved" and "your passport scan moved" deserve different severities, and this is
+# the whole of what it takes to tell them apart.
+
+# Two weights, because one flat weight is wrong in both directions: "passport" alone should
+# be enough, and "backup" alone should not be (project_backup.zip is not an incident).
+STRONG_WORDS = {
+    "passport", "aadhaar", "aadhar", "socialsecurity", "nationalid", "birthcertificate",
+    "password", "passwords", "credential", "credentials", "privatekey", "apikey",
+    "seedphrase", "mnemonic", "recoveryphrase", "keystore",
+    "payslip", "salary", "payroll", "bankstatement", "creditcard", "cardnumber",
+    "taxreturn", "incometax", "confidential", "prescription",
+}
+
+WEAK_WORDS = {
+    "ssn", "iban", "visa", "license", "licence", "invoice", "tax", "itr", "statement",
+    "bank", "secret", "secrets", "wallet", "nda", "contract", "agreement", "medical",
+    "resume", "cv", "backup", "recovery", "private",
+}
+
+SENSITIVE_EXTS = {
+    ".kdbx", ".kdb", ".psafe3", ".agilekeychain", ".opvault",   # password managers
+    ".pem", ".ppk", ".pfx", ".p12", ".jks", ".keystore", ".key", ".asc", ".gpg", ".ovpn",
+    ".dat",   # wallet.dat and friends -- weak on its own, hence a low weight below
+}
+
+SENSITIVE_BASENAMES = {
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".env", ".npmrc", ".pypirc",
+    ".git-credentials", "wallet.dat", "credentials", "secrets.json", "shadow", "ntds.dit",
+    ".htpasswd", "known_hosts",
+}
+
+
+def sensitivity(path: str | None) -> tuple[int, list[str]]:
+    """(score, reasons). score >= 2 is treated as sensitive by callers.
+
+    Weighted so a single weak hint (".dat", the word "statement") is not enough on its own,
+    but an exact filename or a password-manager database is.
+    """
+    if not path:
+        return 0, []
+    base = os.path.basename(path.replace("/", "\\")).lower()
+    stem, ext = os.path.splitext(base)
+    score, reasons = 0, []
+
+    if base in SENSITIVE_BASENAMES:
+        score += 3
+        reasons.append(f"'{base}' is a known secret file")
+    if ext in SENSITIVE_EXTS:
+        weight = 1 if ext == ".dat" else 3
+        score += weight
+        reasons.append(f"'{ext}' holds keys or credentials")
+
+    # Word split handles "bank_statement 2024"; the squashed form handles "TaxReturn2024",
+    # where no separator exists. Substrings are only trusted for long words, so "cv" cannot
+    # match inside "archive".
+    words = {w for w in re.split(r"[^a-z]+", stem) if w}
+    squashed = re.sub(r"[^a-z]", "", stem)
+
+    def hits(vocabulary):
+        return sorted(w for w in vocabulary
+                      if w in words or (len(w) >= 6 and w in squashed))
+
+    strong, weak = hits(STRONG_WORDS), hits(WEAK_WORDS)
+    if strong:
+        score += 2
+    score += min(len(weak), 2)  # two weak hints together are worth as much as one strong
+    if strong or weak:
+        reasons.append("name mentions " + ", ".join(strong + weak))
+    return score, reasons
+
+
+def is_sensitive(path: str | None) -> bool:
+    return sensitivity(path)[0] >= 2
+
+
+def dest_key(host: str | None, ip: str | None) -> str | None:
+    """Collapse a destination to something novelty can be measured against.
+
+    Full hostnames are useless here -- CDNs mint a fresh one per request
+    (r3---sn-8pxuuxa.googlevideo.com), so every single connection would look novel. The
+    last two labels, or the IP's /24, are stable enough to have a "usual set".
+    """
+    if host:
+        labels = host.rstrip(".").split(".")
+        return ".".join(labels[-2:]) if len(labels) >= 2 else host
+    if ip:
+        if ":" in ip:                       # IPv6: first four groups
+            return ":".join(ip.split(":")[:4]) + "::/64"
+        parts = ip.split(".")
+        return ".".join(parts[:3]) + ".0/24" if len(parts) == 4 else ip
+    return None
+
+
+# Processes that legitimately contact hosts they have never contacted before, constantly.
+# Destination novelty is meaningless for these and would bury the signal from everything else.
+NOISY_DEST_PROCS = {
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe",
+    "iexplore.exe", "msedgewebview2.exe", "svchost.exe", "searchapp.exe", "searchhost.exe",
+    "backgroundtaskhost.exe", "runtimebroker.exe", "smartscreen.exe", "wwahost.exe",
+    "teams.exe", "ms-teams.exe", "discord.exe", "slack.exe", "spotify.exe", "steam.exe",
+    "steamwebhelper.exe", "epicgameslauncher.exe", "onedrive.exe", "dropbox.exe",
+    "widgets.exe", "phoneexperiencehost.exe", "gamebar.exe", "nvcontainer.exe",
 }
 
 _SEVERITY = {
@@ -31,6 +138,8 @@ _SEVERITY = {
     ("network", "listen_added"): "medium",
     ("network", "listen_removed"): "low",
     ("correlate", "possible_upload"): "medium",
+    ("analysis", "novel_destination"): "medium",
+    ("analysis", "volume_spike"): "high",
     ("persistence", "added"): "high",
     ("persistence", "removed"): "medium",
     ("devices", "usb_added"): "medium",
@@ -87,7 +196,14 @@ def describe(row: dict) -> tuple[str, str]:
     dest = row.get("dest_host") or row.get("dest_ip") or ""
 
     if src == "correlate":
-        return "Possible upload", f"{name or 'a watched file'} -> {dest} via {who} (inferred)"
+        lead = "Possible upload of a sensitive file" if is_sensitive(row.get("path")) \
+            else "Possible upload"
+        certainty = "inferred" if row.get("confidence") == "inferred" else "pid match"
+        return lead, f"{name or 'a watched file'} -> {dest} via {who} ({certainty})"
+    if src == "analysis":
+        if kind == "novel_destination":
+            return "First contact with a new host", f"{who} -> {dest}, never seen before"
+        return "Unusual activity volume", row.get("detail") or ""
     if src == "downloads":
         return "Download", f"{name} from {row.get('dest_host') or row.get('url') or '?'}"
     if src == "persistence":
@@ -153,17 +269,22 @@ class Correlator:
         if time.time() - self._last_emit.get(key, 0) < self.window:
             return
         self._last_emit[key] = time.time()
+        path = chosen[-1][1]
+        # "a file moved" is medium. "your passport scan may have moved" is not.
+        score, why = sensitivity(path)
         self.store.add_event(
             "correlate", "possible_upload",
+            severity="high" if score >= 2 else "medium",
             confidence="exact" if exact else "inferred",
             pid=conn.get("pid"), process_name=conn.get("process_name"),
             process_path=conn.get("process_path"),
-            path=chosen[-1][1],
+            path=path,
             dest_host=conn.get("dest_host"), dest_ip=conn.get("dest_ip"),
             dest_port=conn.get("dest_port"),
             detail={
                 "matched_by": "pid+time" if exact else "time only",
                 "window_sec": self.window,
                 "other_candidates": [p for _, p, _ in chosen[:-1]][-5:],
+                **({"sensitive": why} if why else {}),
             },
         )
