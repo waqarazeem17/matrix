@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 import psutil
 
-from . import config, store as store_mod
+from . import config, rules, startup, store as store_mod
 
 START_TIME = time.time()
 
@@ -83,6 +83,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self._state())
         if url.path == "/api/export.csv":
             return self._export(store.query(**{**self._filters(qs), "limit": 50000}))
+        if url.path == "/api/settings":
+            return self._json(self._settings())
         self.send_error(404)
 
     def do_POST(self):
@@ -93,7 +95,60 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/pause":
             store.paused = not store.paused
             return self._json({"paused": store.paused})
+        if url.path == "/api/settings":
+            return self._save_settings(self._body())
         self.send_error(404)
+
+    def _body(self) -> dict:
+        try:
+            length = min(int(self.headers.get("Content-Length") or 0), 1 << 20)
+            return json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, TypeError):
+            return {}
+
+    # ---- settings ----
+
+    def _settings(self) -> dict:
+        cfg = self.ctx["cfg"]
+        sup = self.ctx.get("supervisor")
+        return {
+            "values": {k: sorted(cfg[k]) if isinstance(cfg[k], (set, list)) else cfg[k]
+                       for k in config.EDITABLE if k in cfg},
+            "collectors_available": config.COLLECTORS,
+            "catalog": rules.catalog(),
+            "running": sorted(sup.running) if sup else [],
+            "startup_enabled": startup.status() is not None,
+            "startup_command": startup.command(),
+            "config_path": str(config.CONFIG_PATH),
+            "restart_required": [],
+        }
+
+    def _save_settings(self, payload: dict):
+        cfg = self.ctx["cfg"]
+        sup = self.ctx.get("supervisor")
+        changes = config.coerce_editable(payload)
+
+        # Mutating cfg in place matters: the notifier and every collector hold this same
+        # dict, so severity/mute/procs_log_all take effect on the very next event.
+        cfg.update(changes)
+        if changes:
+            config.save(changes)
+        if "collectors" in changes and sup:
+            sup.apply(changes["collectors"])
+
+        result = self._settings()
+        if "startup" in payload:
+            try:
+                result["startup_enabled"] = startup.set_enabled(bool(payload["startup"]))
+            except OSError as exc:
+                result["error"] = f"could not update startup entry: {exc}"
+        # port only binds at launch; everything else above is live
+        if "port" in payload:
+            result["restart_required"] = ["port"]
+        self.ctx["store"].add_event(
+            "system", "settings", severity="low",
+            detail={"changed": sorted(changes), "startup": payload.get("startup")})
+        return self._json(result)
 
     def _static(self, name: str):
         path = (config.WEB_DIR / name).resolve()
@@ -122,11 +177,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _state(self):
         io_counters = psutil.net_io_counters()
+        sup = self.ctx.get("supervisor")
         return {
             "paused": self.ctx["store"].paused,
-            "sysmon": self.ctx.get("sysmon", {"enabled": False, "reason": "not started"}),
+            "sysmon": sup.sysmon_state if sup else {"enabled": False, "reason": "no supervisor"},
             "watch_dirs": self.ctx["cfg"]["watch_dirs"],
-            "collectors": self.ctx.get("collectors", []),
+            "collectors": sorted(sup.running) if sup else [],
             "uptime_sec": int(time.time() - START_TIME),
             "history_dir": str(config.HISTORY_DIR),
             "net": {"sent": io_counters.bytes_sent, "recv": io_counters.bytes_recv},

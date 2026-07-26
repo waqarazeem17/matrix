@@ -19,8 +19,9 @@ except Exception:  # not installed, or non-Windows
 
 class Notifier:
     def __init__(self, cfg):
-        self.min_rank = rules.SEV_RANK.get(cfg["toast_min_severity"], 1)
-        self.max_per_min = cfg["toast_max_per_min"]
+        # Held by reference, read per event: the settings tab mutates this dict in place,
+        # so changes take effect immediately instead of at the next restart.
+        self.cfg = cfg
         self._sent: deque[float] = deque()
         self._suppressed = 0
         self._lock = threading.Lock()
@@ -32,13 +33,17 @@ class Notifier:
                 pass
 
     def on_event(self, row: dict) -> None:
-        if rules.SEV_RANK.get(row["severity"], 0) < self.min_rank:
+        cfg = self.cfg
+        min_rank = rules.SEV_RANK.get(cfg.get("toast_min_severity", "medium"), 1)
+        if rules.SEV_RANK.get(row["severity"], 0) < min_rank:
             return
+        if rules.is_muted(row["source"], row["kind"], cfg.get("mute", ())):
+            return  # recorded, just not popped up
         with self._lock:
             now = time.time()
             while self._sent and now - self._sent[0] > 60:
                 self._sent.popleft()
-            if len(self._sent) >= self.max_per_min:
+            if len(self._sent) >= cfg.get("toast_max_per_min", 3):
                 self._suppressed += 1
                 return
             self._sent.append(now)

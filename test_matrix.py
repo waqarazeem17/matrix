@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from matrix import notify, rules
+from matrix import config, notify, rules
 from matrix.collectors.downloads import _webkit_to_dt
 from matrix.store import FIELDS, Store
 
@@ -119,7 +119,7 @@ def test_correlator(tmp: Path) -> None:
 
 
 def test_notifier_gate() -> None:
-    cfg = {"toast_min_severity": "medium", "toast_max_per_min": 2}
+    cfg = {"toast_min_severity": "medium", "toast_max_per_min": 2, "mute": []}
     n = notify.Notifier(cfg)
     shown = []
     n.show = lambda title, body: shown.append((title, body))
@@ -136,7 +136,83 @@ def test_notifier_gate() -> None:
     n.on_event({"source": "files", "kind": "deleted", "severity": "high", "path": "z"})
     assert len(shown) == 3
     assert "suppressed" in shown[-1][1], "coalesced count must be reported, not dropped"
-    print("ok  notification gate")
+
+    # mutes are read from the live cfg dict, so the settings tab needs no restart
+    shown.clear()
+    n._sent.clear()
+    cfg["mute"] = ["downloads/download"]
+    n.on_event({"source": "downloads", "kind": "download", "severity": "medium",
+                "path": "x.exe", "url": "http://h/x.exe", "dest_host": "h"})
+    assert shown == [], "a muted type must not toast"
+    n.on_event({"source": "files", "kind": "deleted", "severity": "medium", "path": "y"})
+    assert len(shown) == 1, "muting one type must not silence the others"
+
+    cfg["mute"] = ["files"]  # whole-source mute
+    shown.clear()
+    n._sent.clear()
+    n.on_event({"source": "files", "kind": "deleted", "severity": "high", "path": "y"})
+    assert shown == [], "a whole-source mute covers its kinds"
+
+    cfg["toast_min_severity"] = "high"
+    cfg["mute"] = []
+    n._sent.clear()
+    n.on_event({"source": "devices", "kind": "usb_added", "severity": "medium", "path": "E:"})
+    assert shown == [], "raising the threshold applies live too"
+    print("ok  notification gate + mutes")
+
+
+def test_settings_validation() -> None:
+    good = config.coerce_editable({
+        "collectors": ["files", "procs", "bogus"],
+        "mute": ["downloads/download"],
+        "toast_min_severity": "high",
+        "toast_max_per_min": 999,
+        "retention_days": 0,
+        "procs_log_all": False,
+        "unknown_key": "ignored",
+    })
+    assert good["collectors"] == ["files", "procs"], "unknown collectors are dropped"
+    assert good["toast_max_per_min"] == 60, "out-of-range values clamp, not crash"
+    assert good["retention_days"] == 1
+    assert good["procs_log_all"] is False
+    assert "unknown_key" not in good, "only whitelisted keys may be written"
+
+    # junk must never silently disable everything
+    assert config.coerce_editable({"collectors": "files"}) == {}
+    assert config.coerce_editable({"toast_max_per_min": "abc"}) == {}
+    assert config.coerce_editable({"toast_min_severity": "banana"}) == \
+        {"toast_min_severity": "medium"}
+
+    assert set(rules.catalog()) == {src for src, _ in rules._SEVERITY}, \
+        "catalog must cover every emitted source"
+    assert rules.is_muted("downloads", "download", ["downloads/download"])
+    assert rules.is_muted("downloads", "download", ["downloads"])
+    assert not rules.is_muted("files", "created", ["downloads"])
+    print("ok  settings validation")
+
+
+def test_config_save(tmp: Path) -> None:
+    tmp.mkdir(parents=True, exist_ok=True)
+    original_home, original_path = config.HOME, config.CONFIG_PATH
+    config.HOME, config.CONFIG_PATH = tmp, tmp / "config.toml"
+    try:
+        config.CONFIG_PATH.write_text(
+            'port = 9999\nwatch_dirs = ["Z:\\\\gone"]\n', encoding="utf-8")
+        config.save({"toast_max_per_min": 7, "mute": ["files/created"],
+                     "procs_log_all": False})
+        text = config.CONFIG_PATH.read_text(encoding="utf-8")
+
+        import tomllib
+        raw = tomllib.loads(text)
+        assert raw["toast_max_per_min"] == 7
+        assert raw["mute"] == ["files/created"]
+        assert raw["procs_log_all"] is False, "bools must not round-trip as strings"
+        assert raw["port"] == 9999, "hand-written keys must survive a save"
+        assert raw["watch_dirs"] == ["Z:\\gone"], \
+            "a watch dir on an unplugged drive must not be pruned by saving"
+    finally:
+        config.HOME, config.CONFIG_PATH = original_home, original_path
+    print("ok  config save round-trip")
 
 
 def test_pure_helpers() -> None:
@@ -164,6 +240,8 @@ if __name__ == "__main__":
         test_store_and_csv(tmp / "a")
         test_snapshot_diff(tmp / "b")
         test_correlator(tmp / "c")
+        test_config_save(tmp / "d")
     test_notifier_gate()
+    test_settings_validation()
     test_pure_helpers()
     print("\nall checks passed")

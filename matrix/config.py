@@ -35,6 +35,9 @@ DEFAULTS: dict = {
     "port": 8787,
     "toast_min_severity": "medium",   # low | medium | high
     "toast_max_per_min": 3,
+    # Silence toasts for specific event types: "downloads" or "downloads/download".
+    # Events are still recorded -- this only stops the popup.
+    "mute": [],
     "retention_days": 90,             # DB only; CSV history is never pruned
     "watch_removable": True,          # auto-watch USB drives on arrival
     "procs_log_all": True,            # False = only record processes that look suspicious
@@ -65,6 +68,83 @@ def load() -> dict:
     ]
     cfg["upload_procs"] = {p.lower() for p in cfg["upload_procs"]}
     return cfg
+
+
+# What each collector does, for the settings tab. Keys match the "collectors" list.
+COLLECTORS = {
+    "files": "File created / modified / deleted / renamed in the watched folders",
+    "network": "Outbound connections and new listening ports",
+    "downloads": "Downloads read from your browsers' own history (exact URL + filename)",
+    "persistence": "Things adding themselves to startup: Run keys, services, tasks",
+    "devices": "USB / removable drive arrival and removal",
+    "procs": "New processes, unsigned binaries, programs run from Temp",
+    "sysmon": "Process-attributed events, if Sysmon is installed and readable",
+}
+
+# Keys the dashboard is allowed to write, with a coercer per key. Anything not listed here
+# is hand-edit-only -- the settings tab is a trust boundary like any other input.
+def _as_list(v) -> list:
+    """A JSON string where a list belongs would otherwise iterate character by character
+    and quietly produce nonsense (e.g. "files" -> no valid collectors -> all off)."""
+    if not isinstance(v, (list, tuple)):
+        raise TypeError("expected a list")
+    return list(v)
+
+
+EDITABLE = {
+    "collectors": lambda v: [s for s in _as_list(v) if s in COLLECTORS],
+    "mute": lambda v: [str(s)[:64] for s in _as_list(v)][:200],
+    "toast_min_severity": lambda v: v if v in ("low", "medium", "high") else "medium",
+    "toast_max_per_min": lambda v: max(1, min(60, int(v))),
+    "retention_days": lambda v: max(1, min(3650, int(v))),
+    "procs_log_all": lambda v: bool(v),
+    "watch_removable": lambda v: bool(v),
+}
+
+
+def coerce_editable(payload: dict) -> dict:
+    """Whitelist + type-coerce a settings payload. Unknown keys are dropped, not trusted."""
+    out = {}
+    for key, coerce in EDITABLE.items():
+        if key in payload:
+            try:
+                out[key] = coerce(payload[key])
+            except (TypeError, ValueError):
+                pass  # keep the current value rather than accept junk
+    return out
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, (list, tuple, set)):
+        return "[" + ", ".join(_toml_value(x) for x in sorted(v, key=str)) + "]"
+    return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def save(changes: dict) -> Path:
+    """Merge `changes` into config.toml and rewrite it.
+
+    Merges over the file's *raw* contents rather than the loaded config, so hand-written
+    keys survive and watch_dirs pointing at a currently-unplugged drive is not silently
+    pruned (load() filters those out for the running process only).
+
+    ponytail: hand-rolled emitter -- stdlib reads TOML but cannot write it, and the value
+    types here are bool/int/str/list-of-str. Reach for tomli-w if that stops being true.
+    """
+    HOME.mkdir(parents=True, exist_ok=True)
+    raw: dict = {}
+    if CONFIG_PATH.exists():
+        with CONFIG_PATH.open("rb") as fh:
+            raw = tomllib.load(fh)
+    raw.update(changes)
+    body = ["# Matrix config. Edited by hand or from the dashboard's settings tab.\n"]
+    body += [f"{k} = {_toml_value(v)}\n" for k, v in raw.items()
+             if not isinstance(v, dict)]
+    CONFIG_PATH.write_text("".join(body), encoding="utf-8")
+    return CONFIG_PATH
 
 
 def write_default_config() -> Path:

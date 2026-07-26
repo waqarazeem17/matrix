@@ -147,6 +147,33 @@ td.num { color: var(--mute); text-align: right; white-space: nowrap; }
 .sev-medium { color: var(--amber); border-color: #4d3a00; }
 .sev-high { color: var(--red); border-color: #4d0f16; background: #1a0508; }
 
+/* ---- settings ---- */
+.row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 0; border-bottom: 1px dotted #12281e;
+}
+.row:last-of-type { border-bottom: 0; }
+.row span { flex: 1; }
+input[type=checkbox] {
+  appearance: none; width: 14px; height: 14px; flex: none; cursor: pointer;
+  border: 1px solid var(--line); background: #04100c; border-radius: 2px;
+}
+input[type=checkbox]:checked {
+  background: var(--green); border-color: var(--green);
+  box-shadow: inset 0 0 0 2px #04100c;
+}
+input[type=checkbox]:disabled { opacity: .4; cursor: not-allowed; }
+label.row { cursor: pointer; }
+.grp { margin-bottom: 14px; }
+.grp > h3 {
+  margin: 0 0 2px; font-size: 11px; font-weight: 400; letter-spacing: .18em;
+  text-transform: uppercase; color: var(--green);
+}
+.grp .row { padding: 4px 0 4px 14px; }
+.note { color: var(--mute); font-size: 11px; flex: none; }
+.ok { color: var(--green); }
+.bad-text { color: var(--red); }
+
 /* An inferred row must never read like a recorded fact. */
 tr.inferred td { border-left: 0; }
 tr.inferred td.path, tr.inferred td.dest { font-style: italic; opacity: .85; }

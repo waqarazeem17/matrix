@@ -16,54 +16,110 @@
   </div>
 </header>
 
-<section class="cards">
-  <div class="card"><div class="num" id="c-total">0</div><div class="lbl">events total</div></div>
-  <div class="card"><div class="num" id="c-24h">0</div><div class="lbl">last 24 hours</div></div>
-  <div class="card warn"><div class="num" id="c-med">0</div><div class="lbl">medium 24h</div></div>
-  <div class="card bad"><div class="num" id="c-high">0</div><div class="lbl">high 24h</div></div>
-</section>
-
-<section class="panel">
-  <h2>activity · last 24h</h2>
-  <div class="bars" id="bars"></div>
-</section>
-
-<section class="split">
-  <div class="panel">
-    <h2>alerts · high severity</h2>
-    <ul class="list" id="alerts"><li class="empty">nothing flagged</li></ul>
-  </div>
-  <div class="panel">
-    <h2>top destinations · 24h</h2>
-    <ul class="list" id="dests"><li class="empty">no outbound traffic recorded</li></ul>
-  </div>
-</section>
-
 <nav class="tabs" id="tabs"></nav>
 
-<section class="panel">
-  <div class="toolbar">
-    <input id="q" placeholder="search path, url, host, process…" autocomplete="off">
-    <select id="sev">
-      <option value="">any severity</option>
-      <option value="high">high</option>
-      <option value="medium">medium</option>
-      <option value="low">low</option>
-    </select>
-    <a class="btn" id="export" href="#">EXPORT CSV</a>
-    <span class="hint" id="rowcount"></span>
-  </div>
-  <div class="tablewrap">
-    <table id="events">
-      <thead><tr>
-        <th>time</th><th>event</th><th>sev</th><th>process</th>
-        <th>file / url</th><th>destination</th><th>size</th>
-      </tr></thead>
-      <tbody></tbody>
-    </table>
-  </div>
-  <p class="hint" id="foot"></p>
-</section>
+<div id="events-view">
+  <section class="cards">
+    <div class="card"><div class="num" id="c-total">0</div><div class="lbl">events total</div></div>
+    <div class="card"><div class="num" id="c-24h">0</div><div class="lbl">last 24 hours</div></div>
+    <div class="card warn"><div class="num" id="c-med">0</div><div class="lbl">medium 24h</div></div>
+    <div class="card bad"><div class="num" id="c-high">0</div><div class="lbl">high 24h</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>activity · last 24h</h2>
+    <div class="bars" id="bars"></div>
+  </section>
+
+  <section class="split">
+    <div class="panel">
+      <h2>alerts · high severity</h2>
+      <ul class="list" id="alerts"><li class="empty">nothing flagged</li></ul>
+    </div>
+    <div class="panel">
+      <h2>top destinations · 24h</h2>
+      <ul class="list" id="dests"><li class="empty">no outbound traffic recorded</li></ul>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="toolbar">
+      <input id="q" placeholder="search path, url, host, process…" autocomplete="off">
+      <select id="sev">
+        <option value="">any severity</option>
+        <option value="high">high</option>
+        <option value="medium">medium</option>
+        <option value="low">low</option>
+      </select>
+      <a class="btn" id="export" href="#">EXPORT CSV</a>
+      <span class="hint" id="rowcount"></span>
+    </div>
+    <div class="tablewrap">
+      <table id="events">
+        <thead><tr>
+          <th>time</th><th>event</th><th>sev</th><th>process</th>
+          <th>file / url</th><th>destination</th><th>size</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="hint" id="foot"></p>
+  </section>
+</div>
+
+<div id="settings-view" hidden>
+  <section class="panel">
+    <h2>startup</h2>
+    <label class="row"><input type="checkbox" id="s-startup">
+      <span>Start Matrix automatically when Windows starts</span></label>
+    <p class="hint" id="s-startup-cmd"></p>
+  </section>
+
+  <section class="panel">
+    <h2>trackers · what gets recorded</h2>
+    <div id="s-collectors"></div>
+    <p class="hint">Turning one off stops it immediately — no restart. Events already
+      recorded stay in the database and the CSV archive.</p>
+  </section>
+
+  <section class="panel">
+    <h2>notifications · what pops up</h2>
+    <div class="toolbar">
+      <label>toast at or above
+        <select id="s-minsev">
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+        </select>
+      </label>
+      <label>max per minute
+        <input type="number" id="s-maxmin" min="1" max="60" style="width:6em">
+      </label>
+    </div>
+    <div id="s-mute"></div>
+    <p class="hint">Unticking a type silences its notification only — the event is still
+      recorded and still shows on the dashboard.</p>
+  </section>
+
+  <section class="panel">
+    <h2>other</h2>
+    <label class="row"><input type="checkbox" id="s-procsall">
+      <span>Record every process start (off = only ones that look suspicious)</span></label>
+    <label class="row"><input type="checkbox" id="s-removable">
+      <span>Watch USB drives automatically when they are plugged in</span></label>
+    <label class="row"><span>Keep events in the database for</span>
+      <input type="number" id="s-retention" min="1" max="3650" style="width:6em"> days</label>
+    <p class="hint">The CSV archive is never pruned, whatever this is set to.</p>
+  </section>
+
+  <section class="panel">
+    <div class="toolbar">
+      <button class="btn" id="s-save">SAVE SETTINGS</button>
+      <span class="hint" id="s-status"></span>
+    </div>
+    <p class="hint" id="s-path"></p>
+  </section>
+</div>
 
 <script src="/static/app.js"></script>
 </body>

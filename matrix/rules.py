@@ -44,12 +44,30 @@ _SEVERITY = {
     ("sysmon", "file_delete"): "medium",
     ("system", "start"): "low",
     ("system", "stop"): "low",
+    ("system", "settings"): "low",
     ("system", "error"): "medium",
 }
 
 
 def severity_for(source: str, kind: str) -> str:
     return _SEVERITY.get((source, kind), "low")
+
+
+def catalog() -> dict[str, list[dict]]:
+    """Every event type Matrix can emit, grouped by source.
+
+    Derived from the severity table so the settings tab can never drift out of sync with
+    what the collectors actually produce.
+    """
+    out: dict[str, list[dict]] = {}
+    for (source, kind), severity in _SEVERITY.items():
+        out.setdefault(source, []).append({"kind": kind, "severity": severity})
+    return out
+
+
+def is_muted(source: str, kind: str, mute) -> bool:
+    """A mute entry is either a whole source ("downloads") or one type ("files/created")."""
+    return source in mute or f"{source}/{kind}" in mute
 
 
 def is_executable(path: str | None) -> bool:

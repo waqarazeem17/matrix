@@ -1,7 +1,7 @@
 """Matrix entry point: python -m matrix
 
-Collectors run in daemon threads, the web server in its own thread, and the tray icon
-owns the main thread (pystray blocks there).
+Collectors run in daemon threads under the supervisor, the web server in its own thread,
+and the tray icon owns the main thread (pystray blocks there).
 """
 from __future__ import annotations
 
@@ -11,8 +11,7 @@ import threading
 import time
 import webbrowser
 
-from . import config, notify, rules, server, store as store_mod
-from .collectors import devices, downloads, files, network, persistence, procs, sysmon
+from . import config, notify, rules, server, supervisor, store as store_mod
 
 
 def main(argv=None) -> int:
@@ -31,54 +30,22 @@ def main(argv=None) -> int:
     store.subscribe(notify.Notifier(cfg).on_event)
     store.subscribe(rules.Correlator(store, cfg).on_event)
 
-    enabled = set(cfg["collectors"])
-    file_watcher = None
-    pollers = []
-
-    if "files" in enabled:
-        file_watcher = files.FileWatcher(store, cfg)
-        file_watcher.start()
-    if "network" in enabled:
-        pollers.append(network.NetworkWatcher(store, cfg))
-    if "downloads" in enabled:
-        pollers.append(downloads.DownloadWatcher(store, cfg))
-    if "persistence" in enabled:
-        pollers.append(persistence.PersistenceWatcher(store, cfg))
-    if "devices" in enabled:
-        pollers.append(devices.DeviceWatcher(
-            store, cfg,
-            on_added=file_watcher.add_dir if file_watcher else None,
-            on_removed=file_watcher.remove_dir if file_watcher else None))
-    if "procs" in enabled:
-        pollers.append(procs.ProcessWatcher(store, cfg))
-
-    sysmon_state = {"enabled": False, "reason": "disabled in config"}
-    if "sysmon" in enabled:
-        watcher = sysmon.SysmonWatcher(store, cfg)
-        sysmon_state = {"enabled": watcher.enabled, "reason": watcher.reason}
-        if watcher.enabled:
-            pollers.append(watcher)
-
-    for p in pollers:
-        p.start()
+    sup = supervisor.Supervisor(store, cfg)
+    running = sup.apply(cfg["collectors"])
 
     threading.Thread(target=_retention_loop, args=(store, cfg), daemon=True,
                      name="retention").start()
 
-    httpd = server.serve(store, cfg, {
-        "sysmon": sysmon_state,
-        "collectors": sorted(enabled & {"files", "network", "downloads", "persistence",
-                                        "devices", "procs"}
-                             | ({"sysmon"} if sysmon_state["enabled"] else set())),
-    })
+    httpd = server.serve(store, cfg, {"supervisor": sup})
     url = f"http://127.0.0.1:{cfg['port']}/"
     store.add_event("system", "start", detail={
         "url": url, "watch_dirs": cfg["watch_dirs"],
-        "sysmon": sysmon_state, "collectors": sorted(enabled),
+        "sysmon": sup.sysmon_state, "collectors": running,
     })
     print(f"Matrix running -> {url}")
-    if not sysmon_state["enabled"] and "sysmon" in enabled:
-        print(f"  sysmon mode off: {sysmon_state['reason']}")
+    print(f"  collectors: {' '.join(running)}")
+    if not sup.sysmon_state["enabled"] and "sysmon" in cfg["collectors"]:
+        print(f"  sysmon mode off: {sup.sysmon_state['reason']}")
     if args.open:
         webbrowser.open(url)
 
@@ -92,10 +59,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        for p in pollers:
-            p.stop()
-        if file_watcher:
-            file_watcher.stop()
+        sup.stop_all()
         httpd.shutdown()
         store.close()
     return 0

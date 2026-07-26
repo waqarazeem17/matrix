@@ -74,6 +74,24 @@ Dashboard tabs: **Files**, **Downloads**, **Network**, **Uploads** (the inferred
 **Security** (persistence, devices, processes), **Sysmon**. Search and severity filters
 apply to the table, and *Export CSV* exports exactly what you're filtered to.
 
+### Settings tab
+
+Everything below is editable from the dashboard's **Settings** tab, which writes
+`config.toml` and applies the change immediately — no restart:
+
+- **Start with Windows** — ticks/unticks the `HKCU\...\Run` entry, same code as the CLI.
+- **Trackers** — per-collector on/off. Turning one off stops its thread there and then;
+  turning it back on starts a fresh one that re-baselines, so re-enabling `procs` does not
+  report every already-running process as new.
+- **Notifications** — the severity threshold, the per-minute cap, and a tick per event type.
+  Unticking `downloads/download` stops the popup; the download is still recorded and still
+  shows on the dashboard. Types that can never reach the current threshold say so inline.
+- **Other** — log every process start or only suspicious ones, auto-watch USB drives,
+  and the database retention window.
+
+Only `port` needs a restart, and the tab tells you so. Hand-written keys in `config.toml`
+survive a save — the file is merged, not regenerated.
+
 ### What triggers a toast
 
 Only `medium` and above by default, capped at 3/minute with the overflow coalesced into
@@ -106,12 +124,13 @@ this tool exists for.
 `config.toml`, all optional:
 
 ```toml
-port = 8787
+port = 8787                 # the only key that needs a restart
 watch_dirs = ["C:\\Users\\you\\Documents", "C:\\Users\\you\\Downloads"]
 watch_removable = true      # auto-watch USB drives when they appear
 procs_log_all = true        # false = only record processes that look suspicious
 retention_days = 90
 collectors = ["files", "network", "downloads", "persistence", "devices", "procs", "sysmon"]
+mute = ["downloads/download", "procs"]   # silence toasts; still recorded
 ```
 
 Whole-profile watching is possible but drowns in `AppData` churn, hence the defaults.
