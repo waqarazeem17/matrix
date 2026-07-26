@@ -1,0 +1,6 @@
+watchdog>=4.0        # ReadDirectoryChangesW wrapper for file events
+psutil>=5.9          # connections, processes, services, partitions
+pystray>=0.19        # tray icon
+Pillow>=10.0         # draws the tray icon at runtime (no image asset shipped)
+windows-toasts>=1.1  # native Windows 10/11 toast notifications
+pywin32>=306         # drive types, volume labels, Sysmon event log reader

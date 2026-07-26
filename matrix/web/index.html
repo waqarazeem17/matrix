@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MATRIX</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>MATRIX<span class="cursor">_</span></h1>
+  <div class="pills">
+    <span class="pill" id="p-uptime">uptime --</span>
+    <span class="pill" id="p-sysmon">sysmon --</span>
+    <span class="pill" id="p-net">net --</span>
+    <button class="pill btn" id="p-pause">PAUSE</button>
+  </div>
+</header>
+
+<section class="cards">
+  <div class="card"><div class="num" id="c-total">0</div><div class="lbl">events total</div></div>
+  <div class="card"><div class="num" id="c-24h">0</div><div class="lbl">last 24 hours</div></div>
+  <div class="card warn"><div class="num" id="c-med">0</div><div class="lbl">medium 24h</div></div>
+  <div class="card bad"><div class="num" id="c-high">0</div><div class="lbl">high 24h</div></div>
+</section>
+
+<section class="panel">
+  <h2>activity · last 24h</h2>
+  <div class="bars" id="bars"></div>
+</section>
+
+<section class="split">
+  <div class="panel">
+    <h2>alerts · high severity</h2>
+    <ul class="list" id="alerts"><li class="empty">nothing flagged</li></ul>
+  </div>
+  <div class="panel">
+    <h2>top destinations · 24h</h2>
+    <ul class="list" id="dests"><li class="empty">no outbound traffic recorded</li></ul>
+  </div>
+</section>
+
+<nav class="tabs" id="tabs"></nav>
+
+<section class="panel">
+  <div class="toolbar">
+    <input id="q" placeholder="search path, url, host, process…" autocomplete="off">
+    <select id="sev">
+      <option value="">any severity</option>
+      <option value="high">high</option>
+      <option value="medium">medium</option>
+      <option value="low">low</option>
+    </select>
+    <a class="btn" id="export" href="#">EXPORT CSV</a>
+    <span class="hint" id="rowcount"></span>
+  </div>
+  <div class="tablewrap">
+    <table id="events">
+      <thead><tr>
+        <th>time</th><th>event</th><th>sev</th><th>process</th>
+        <th>file / url</th><th>destination</th><th>size</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <p class="hint" id="foot"></p>
+</section>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

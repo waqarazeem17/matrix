@@ -1,0 +1,156 @@
+/* Matrix dashboard. Terminal-green on near-black, no framework, no web fonts. */
+:root {
+  --bg: #05080a;
+  --panel: #0a1210;
+  --line: #163a2a;
+  --green: #00ff66;
+  --dim: #35d17e;
+  --mute: #4e6b5d;
+  --amber: #ffc400;
+  --red: #ff3b52;
+  --mono: "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 18px clamp(12px, 3vw, 34px) 60px;
+  background:
+    radial-gradient(900px 500px at 15% -10%, #06251a 0%, transparent 70%),
+    var(--bg);
+  color: var(--dim);
+  font: 13px/1.5 var(--mono);
+  min-height: 100vh;
+}
+
+/* faint scanlines, the one bit of pure theatre in here */
+body::before {
+  content: "";
+  position: fixed; inset: 0; pointer-events: none; z-index: 99;
+  background: repeating-linear-gradient(0deg, rgba(0,255,102,.035) 0 1px, transparent 1px 3px);
+}
+
+header {
+  display: flex; flex-wrap: wrap; gap: 14px;
+  align-items: baseline; justify-content: space-between;
+  border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 18px;
+}
+
+h1 {
+  margin: 0; font-size: 26px; letter-spacing: .42em; color: var(--green);
+  text-shadow: 0 0 14px rgba(0, 255, 102, .55);
+}
+.cursor { animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+h2 {
+  margin: 0 0 10px; font-size: 11px; font-weight: 400;
+  letter-spacing: .22em; text-transform: uppercase; color: var(--mute);
+}
+
+.pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill {
+  border: 1px solid var(--line); border-radius: 2px; padding: 4px 10px;
+  font-size: 11px; color: var(--dim); background: #071310; white-space: nowrap;
+}
+.pill.on { color: var(--green); border-color: var(--green); }
+.pill.off { color: var(--mute); }
+.btn {
+  font: inherit; font-size: 11px; cursor: pointer; text-decoration: none;
+  letter-spacing: .1em; border: 1px solid var(--line); background: #071310;
+  color: var(--dim); padding: 5px 12px; border-radius: 2px;
+}
+.btn:hover { color: var(--green); border-color: var(--green); }
+.pill.paused { color: var(--amber); border-color: var(--amber); }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-left: 2px solid var(--green); padding: 14px 16px;
+}
+.card.warn { border-left-color: var(--amber); }
+.card.bad { border-left-color: var(--red); }
+.num { font-size: 27px; color: var(--green); }
+.card.warn .num { color: var(--amber); }
+.card.bad .num { color: var(--red); }
+.lbl { font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--mute); }
+
+.panel {
+  background: var(--panel); border: 1px solid var(--line);
+  padding: 14px 16px; margin-top: 14px;
+}
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.split .panel { margin-top: 14px; }
+
+/* CSS-only hourly histogram. A chart library for 24 bars would be silly. */
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 96px; }
+.bars div {
+  flex: 1; min-height: 2px; position: relative;
+  background: linear-gradient(180deg, var(--green), #04593a);
+  opacity: .82;
+}
+.bars div:hover { opacity: 1; outline: 1px solid var(--green); }
+.bars div::after {
+  content: attr(data-t); position: absolute; bottom: 100%; left: 50%;
+  transform: translateX(-50%); white-space: nowrap; font-size: 10px;
+  color: var(--green); background: #04120c; border: 1px solid var(--line);
+  padding: 2px 5px; display: none; z-index: 5;
+}
+.bars div:hover::after { display: block; }
+
+.list { list-style: none; margin: 0; padding: 0; }
+.list li {
+  display: flex; justify-content: space-between; gap: 12px;
+  padding: 5px 0; border-bottom: 1px dotted #12281e;
+}
+.list li span:last-child { color: var(--mute); white-space: nowrap; }
+.list .empty { color: var(--mute); border: 0; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+input, select {
+  font: inherit; background: #04100c; color: var(--green);
+  border: 1px solid var(--line); padding: 6px 9px; border-radius: 2px;
+}
+input { flex: 1; min-width: 180px; }
+input:focus, select:focus { outline: 1px solid var(--green); }
+.hint { color: var(--mute); font-size: 11px; margin: 8px 0 0; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 20px; }
+.tabs button {
+  font: inherit; font-size: 11px; letter-spacing: .12em; cursor: pointer;
+  background: #071310; color: var(--mute);
+  border: 1px solid var(--line); border-bottom: none; padding: 7px 14px;
+}
+.tabs button.active { color: var(--green); border-color: var(--green); background: var(--panel); }
+
+.tablewrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th {
+  text-align: left; font-weight: 400; font-size: 10px; letter-spacing: .16em;
+  text-transform: uppercase; color: var(--mute);
+  border-bottom: 1px solid var(--line); padding: 6px 8px; position: sticky; top: 0;
+  background: var(--panel);
+}
+td { padding: 5px 8px; border-bottom: 1px solid #0d1f17; vertical-align: top; }
+tr:hover td { background: #08181160; }
+td.path { max-width: 34ch; overflow-wrap: anywhere; color: var(--dim); }
+td.dest { color: var(--green); overflow-wrap: anywhere; max-width: 22ch; }
+td.time { color: var(--mute); white-space: nowrap; }
+td.num { color: var(--mute); text-align: right; white-space: nowrap; }
+
+.tag {
+  border: 1px solid var(--line); padding: 1px 6px; font-size: 10px;
+  letter-spacing: .06em; white-space: nowrap;
+}
+.sev-low { color: var(--mute); }
+.sev-medium { color: var(--amber); border-color: #4d3a00; }
+.sev-high { color: var(--red); border-color: #4d0f16; background: #1a0508; }
+
+/* An inferred row must never read like a recorded fact. */
+tr.inferred td { border-left: 0; }
+tr.inferred td.path, tr.inferred td.dest { font-style: italic; opacity: .85; }
+.guess {
+  color: var(--amber); border: 1px dashed #4d3a00; padding: 0 4px;
+  font-size: 10px; margin-left: 6px;
+}

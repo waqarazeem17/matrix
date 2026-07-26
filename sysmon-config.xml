@@ -1,0 +1,87 @@
+<!--
+  Minimal Sysmon config for Matrix. Enables exactly the five events collectors/sysmon.py
+  reads, and explicitly silences everything else so the event log does not balloon.
+
+  Install (elevated PowerShell, once):
+      .\Sysmon64.exe -accepteula -i sysmon-config.xml
+  Update the rules later without reinstalling:
+      .\Sysmon64.exe -c sysmon-config.xml
+  Remove:
+      .\Sysmon64.exe -u
+
+  Sysmon comes from Microsoft Sysinternals:
+      https://learn.microsoft.com/sysinternals/downloads/sysmon
+-->
+<Sysmon schemaversion="4.90">
+  <EventFiltering>
+
+    <!-- 1: ProcessCreate. Kept broad; the noise is filtered in procs.py, not here. -->
+    <RuleGroup groupRelation="or">
+      <ProcessCreate onmatch="exclude">
+        <Image condition="is">C:\Windows\System32\conhost.exe</Image>
+      </ProcessCreate>
+    </RuleGroup>
+
+    <!-- 3: NetworkConnect. Local and link-local chatter is not "something left the PC". -->
+    <RuleGroup groupRelation="or">
+      <NetworkConnect onmatch="exclude">
+        <DestinationIp condition="is">127.0.0.1</DestinationIp>
+        <DestinationIp condition="is">::1</DestinationIp>
+        <DestinationIp condition="begin">169.254.</DestinationIp>
+        <DestinationPort condition="is">137</DestinationPort>
+        <DestinationPort condition="is">138</DestinationPort>
+        <DestinationPort condition="is">5353</DestinationPort>
+        <DestinationPort condition="is">1900</DestinationPort>
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!-- 11: FileCreate. Scratch files are churn, not activity. -->
+    <RuleGroup groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <TargetFilename condition="end">.tmp</TargetFilename>
+        <TargetFilename condition="end">.temp</TargetFilename>
+        <TargetFilename condition="end">.crdownload</TargetFilename>
+        <TargetFilename condition="end">.partial</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Temp\</TargetFilename>
+        <TargetFilename condition="contains">\INetCache\</TargetFilename>
+        <TargetFilename condition="contains">\Code Cache\</TargetFilename>
+        <TargetFilename condition="contains">\Service Worker\</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- 22: DnsQuery. Names the destinations that raw IPs cannot. -->
+    <RuleGroup groupRelation="or">
+      <DnsQuery onmatch="exclude">
+        <QueryName condition="end">.local</QueryName>
+        <QueryName condition="end">.arpa</QueryName>
+      </DnsQuery>
+    </RuleGroup>
+
+    <!-- 23: FileDelete (archives the deleted file only if ArchiveDirectory is set; we
+         just want the record, so no archive directory is configured). -->
+    <RuleGroup groupRelation="or">
+      <FileDelete onmatch="exclude">
+        <TargetFilename condition="end">.tmp</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Local\Temp\</TargetFilename>
+      </FileDelete>
+    </RuleGroup>
+
+    <!-- Everything below: empty include list == log nothing. Matrix does not read these,
+         and leaving them on is how a Sysmon log eats a gigabyte a day. -->
+    <RuleGroup groupRelation="or"><FileCreateTime onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><ProcessTerminate onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><DriverLoad onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><ImageLoad onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><CreateRemoteThread onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><RawAccessRead onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><ProcessAccess onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><RegistryEvent onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><FileCreateStreamHash onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><PipeEvent onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><WmiEvent onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><ClipboardChange onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><ProcessTampering onmatch="include"/></RuleGroup>
+    <RuleGroup groupRelation="or"><FileDeleteDetected onmatch="include"/></RuleGroup>
+
+  </EventFiltering>
+</Sysmon>
