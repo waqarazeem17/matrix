@@ -101,7 +101,9 @@ class MLBridge:
             models.append({**row, "loaded": row["name"] in self._loaded})
 
         scanner = getattr(self, "_scanner", None)
+        worker = getattr(self, "_worker", None)
         return {
+            "worker": worker.status() if worker else {"available": False},
             "enabled": self.enabled,
             "shadow_mode": self.shadow,
             "registry_path": str(REGISTRY_PATH),
@@ -142,8 +144,12 @@ class MLBridge:
     # ---- prediction (filled in by later phases) ----
 
     def attach_scanner(self, scanner) -> None:
-        """PEScanner owns the inference subprocess; the bridge just routes to it."""
+        """PEScanner owns the queue; the bridge just routes to it."""
         self._scanner = scanner
+
+    def attach_worker(self, worker) -> None:
+        """The shared MLWorker, so status() can report the child process's health."""
+        self._worker = worker
 
     def predict_file(self, path: str, file_hash: str | None = None):
         """Queue a PE for static analysis. Returns True if accepted, never blocks.

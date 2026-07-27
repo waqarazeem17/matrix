@@ -1,5 +1,5 @@
 {
-  "updated_utc": "2026-07-27T11:10:21+00:00",
+  "updated_utc": "2026-07-27T14:42:16+00:00",
   "models": [
     {
       "name": "EMBER-LightGBM",
@@ -23,6 +23,27 @@
       },
       "status": "active",
       "notes": "imported; trained externally. ember extractor"
+    },
+    {
+      "name": "IsolationForest",
+      "version": "1.0",
+      "kind": "behaviour_anomaly",
+      "artifact": "ml/anomaly/models/isolation_forest.joblib",
+      "feature_schema": "ml/anomaly/models/feature_schema.json",
+      "dataset": "matrix.db behaviour windows (2026-07-27T10:10 .. 2026-07-27T14:40, 5 min)",
+      "trained_utc": "2026-07-27T14:42:04+00:00",
+      "train_samples": 1,
+      "metrics": {
+        "flag_rate_holdout": 0.0,
+        "alerts_per_day": 0.0,
+        "probe_detection_rate": 0.0,
+        "threshold": 0.0,
+        "train_windows": 1,
+        "holdout_windows": 1,
+        "evaluated_utc": "2026-07-27T14:42:16+00:00"
+      },
+      "status": "shadow",
+      "notes": "THIN HISTORY -- weak model"
     }
   ]
 }

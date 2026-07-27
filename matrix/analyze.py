@@ -26,7 +26,8 @@ EWMA_ALPHA = 0.3
 # A source that is normally dead must not get a zero-width threshold, or a single event
 # in a quiet hour reads as an infinite-sigma anomaly.
 STD_FLOOR = 3.0
-MAX_CATCHUP_HOURS = 48  # after downtime, don't grind through months of history
+MAX_CATCHUP_HOURS = 48    # after downtime, don't grind through months of history
+MAX_WINDOW_CATCHUP = 60   # 5-minute windows per poll: 5 hours of catch-up, then wait
 
 # Sources whose volume is either self-referential or not behavioural.
 SKIP_SOURCES = {"analysis", "system"}
@@ -46,10 +47,13 @@ class Analyzer(Poller):
 
     interval = 300.0
 
-    def __init__(self, store, cfg):
+    def __init__(self, store, cfg, worker=None):
         super().__init__(store, cfg)
         self._known_dests: dict[str, int] = {}
         self._warm = False
+        self.worker = worker            # shared MLWorker, or None when the AI layer is off
+        self._window_error = ""
+        self.windows_scored = 0
 
     @property
     def enabled(self) -> bool:
@@ -107,6 +111,7 @@ class Analyzer(Poller):
     def poll(self) -> None:
         if not self.enabled:
             return
+        self.windows_scored += self.score_windows()
         current = _hour_key(datetime.now(timezone.utc))
         last = self.store.get_meta("analysis_hour")
         if not last:
@@ -156,6 +161,83 @@ class Analyzer(Poller):
                 new_var = (1 - EWMA_ALPHA) * var + EWMA_ALPHA * (observed - new_mean) ** 2
             self.store.set_state("baseline", key, json.dumps(
                 {"n": n + 1, "mean": new_mean, "var": new_var}))
+
+    # ---------- 3. behavioural window scoring (IsolationForest) ----------
+
+    def score_windows(self) -> int:
+        """Score every 5-minute window that has closed since the last pass.
+
+        Feature vectors are built HERE, by ml.anomaly.features -- the same module the
+        training matrix was built with. Only the scaling and the forest live in the ML
+        worker, so there is no second implementation of the featuriser to drift.
+        """
+        if not self.enabled or self.worker is None:
+            return 0
+        try:
+            from ml.anomaly.features import (WINDOW_MINUTES, to_vector, window_features,
+                                             window_key)
+        except Exception as exc:
+            self._window_error = f"{type(exc).__name__}: {exc}"
+            return 0
+
+        now = datetime.now(timezone.utc)
+        # Never score the window still in progress: it would look artificially quiet.
+        closed = now - timedelta(minutes=WINDOW_MINUTES)
+        last = self.store.get_meta("anomaly_window")
+        if not last:
+            self.store.set_meta("anomaly_window", window_key(closed))
+            return 0
+
+        scored = 0
+        cursor = datetime.strptime(last, "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        for _ in range(MAX_WINDOW_CATCHUP):
+            cursor += timedelta(minutes=WINDOW_MINUTES)
+            if cursor > closed:
+                break
+            key = window_key(cursor)
+            events = self.store.events_in_window(
+                cursor.isoformat(timespec="seconds"),
+                (cursor + timedelta(minutes=WINDOW_MINUTES)).isoformat(timespec="seconds"))
+            try:
+                vector = to_vector(window_features(events, when=cursor))
+            except Exception as exc:
+                self._window_error = f"featurise {key}: {exc}"
+                break
+            result = self.worker.request({"task": "window", "vector": vector, "key": key},
+                                         timeout=60.0)
+            self.store.set_meta("anomaly_window", key)
+            if result is None or result.get("error"):
+                self._window_error = (result or {}).get("error", self.worker.error)
+                break
+            scored += 1
+            self._record_window(key, result, events)
+        return scored
+
+    def _record_window(self, key: str, result: dict, events: list) -> None:
+        self.store.ml_save(
+            target="window", target_key=key, model_name="IsolationForest",
+            model_version=str(result.get("model_version", "1.0")),
+            score=result.get("score"), classification=result.get("classification"),
+            latency_ms=result.get("latency_ms"),
+            reasons={"threshold": result.get("threshold"), "events": len(events),
+                     "thin_history": result.get("thin_history"),
+                     "evaluated": result.get("evaluated"),
+                     "top_sources": sorted({e["source"] for e in events})})
+        if not result.get("anomalous"):
+            return
+        # Shadow mode is the default and it means exactly this: record and display, but do
+        # not let an unvalidated model raise severity. Same for a thin-history model.
+        shadow = bool(self.cfg.get("ml_shadow_mode", True)) or result.get("thin_history")
+        self.store.add_event(
+            "ml", "anomalous_window",
+            severity="low" if shadow else "medium",
+            confidence="inferred",
+            detail={"window": key, "score": result.get("score"),
+                    "threshold": result.get("threshold"), "events": len(events),
+                    "shadow_mode": shadow,
+                    "note": ("recorded only -- shadow mode" if shadow
+                             else "unusual for this machine"),
+                    "sources": sorted({e["source"] for e in events})})
 
     def _baseline(self, key: str) -> dict:
         raw = self.store.get_state("baseline", key)

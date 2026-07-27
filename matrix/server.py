@@ -108,9 +108,9 @@ class Handler(BaseHTTPRequestHandler):
             ml = self.ctx.get("ml")
             if ml:
                 ml.reload()
-                scanner = getattr(ml, "_scanner", None)
-                if scanner:
-                    scanner.worker.reset()   # pick up a newly trained artifact
+                worker = getattr(ml, "_worker", None)
+                if worker:
+                    worker.reset()   # restart the child so it loads newly trained artifacts
             return self._json(self._ml_status())
         self.send_error(404)
 

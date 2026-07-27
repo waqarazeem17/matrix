@@ -11,8 +11,8 @@ import threading
 import time
 import webbrowser
 
-from . import (analyze, config, ml_bridge, notify, pescan, rules, server, supervisor,
-               store as store_mod)
+from . import (analyze, config, ml_bridge, mlworker, notify, pescan, rules, server,
+               supervisor, store as store_mod)
 
 
 def main(argv=None) -> int:
@@ -31,20 +31,23 @@ def main(argv=None) -> int:
     store.subscribe(notify.Notifier(cfg).on_event)
     store.subscribe(rules.Correlator(store, cfg).on_event)
 
+    # One child process serves every model. Nothing is spawned until the first request,
+    # and if .venv-ml is absent it reports why and everything else carries on.
+    worker = mlworker.MLWorker()
+
     # Subscribed rather than supervised: it reads cfg["analysis"] live, so the settings
     # checkbox turns it off without any thread juggling.
-    analyzer = analyze.Analyzer(store, cfg)
+    analyzer = analyze.Analyzer(store, cfg, worker=worker)
     store.subscribe(analyzer.on_event)
     analyzer.start()
 
     # Discovery only -- no model is loaded until something actually needs a prediction,
     # and a missing ml/ directory or missing artifacts are both non-events.
     ml = ml_bridge.MLBridge(cfg, store)
-    # The scanner thread starts regardless; it only spawns the .venv-ml inference process
-    # the first time something is actually submitted, and reports why if it cannot.
-    scanner = pescan.PEScanner(store, cfg)
+    scanner = pescan.PEScanner(store, cfg, worker)
     scanner.start()
     ml.attach_scanner(scanner)
+    ml.attach_worker(worker)
 
     sup = supervisor.Supervisor(store, cfg, scanner=scanner)
     running = sup.apply(cfg["collectors"])
@@ -79,6 +82,7 @@ def main(argv=None) -> int:
     finally:
         analyzer.stop()
         scanner.stop()
+        worker.stop()
         sup.stop_all()
         httpd.shutdown()
         store.close()

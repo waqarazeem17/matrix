@@ -143,6 +143,7 @@ _SEVERITY = {
     ("analysis", "volume_spike"): "high",
     ("ml", "pe_malware"): "high",
     ("ml", "pe_suspicious"): "medium",
+    ("ml", "anomalous_window"): "medium",
     ("persistence", "added"): "high",
     ("persistence", "removed"): "medium",
     ("devices", "usb_added"): "medium",

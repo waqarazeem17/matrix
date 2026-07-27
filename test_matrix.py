@@ -435,10 +435,13 @@ def test_pe_detection() -> None:
 
 def test_pescan_without_venv(tmp: Path) -> None:
     """Everything must degrade to 'unavailable' when .venv-ml does not exist."""
+    from matrix.mlworker import MLWorker
     from matrix.pescan import PEScanner
 
     store = new_store(tmp)
-    scanner = PEScanner(store, {"ml_enabled": True, "ml_scan_pe": True, "ml_max_file_mb": 64})
+    worker = MLWorker()
+    scanner = PEScanner(store, {"ml_enabled": True, "ml_scan_pe": True,
+                                "ml_max_file_mb": 64}, worker)
 
     assert scanner.submit("notes.txt") is False, "non-PE paths are not queued"
     assert scanner.submit(r"C:\x\thing.exe") is True
@@ -453,8 +456,9 @@ def test_pescan_without_venv(tmp: Path) -> None:
     assert status["available"] is False, "no worker has been started yet"
     if not status["venv_present"]:
         # Only probe when we know it will fail -- otherwise this spawns a real subprocess.
-        assert scanner.worker.start() is False
-        assert "setup_venv" in scanner.worker.error, scanner.worker.error
+        assert worker.start() is False
+        assert "setup_venv" in worker.error, worker.error
+        assert worker.request({"task": "ping"}) is None, "request must be a no-op, not raise"
 
     # a real scan attempt with no worker records nothing and raises nothing
     scanner._scan(str(tmp / "missing.exe"), None)
@@ -482,6 +486,104 @@ def test_ember_feature_names() -> None:
         "the no-ember fallback must produce identical names, or artifacts trained one " \
         "way would not validate the other way"
     print("ok  ember feature layout")
+
+
+def test_window_features() -> None:
+    """The anomaly featuriser is stdlib-only and pure, so it is fully testable here."""
+    from datetime import datetime, timezone
+
+    from ml.anomaly.features import (FEATURE_NAMES, WINDOW_MINUTES, name_entropy,
+                                     path_depth, schema, to_vector, window_features,
+                                     window_key)
+
+    at = datetime(2026, 7, 25, 3, 7, 30, tzinfo=timezone.utc)   # a Saturday
+    assert window_key(at) == "2026-07-25T03:05", "must floor to the 5-minute boundary"
+    assert window_key(at.replace(minute=0)) == "2026-07-25T03:00"
+
+    # An empty window is legal: quiet periods are information, not missing data.
+    empty = window_features([], when=at)
+    assert set(empty) == set(FEATURE_NAMES), "feature set must match the declared names"
+    assert empty["log_n_events"] == 0.0 and empty["is_weekend"] == 1.0
+    assert empty["frac_high"] == 0.0, "no division by zero on an empty window"
+    assert len(to_vector(empty)) == len(FEATURE_NAMES) == schema().dim
+
+    events = [
+        {"source": "files", "kind": "deleted", "severity": "medium",
+         "ts_utc": at.isoformat(), "path": r"C:\Users\me\Documents\passport.pdf",
+         "bytes": 1000, "detail": None},
+        {"source": "files", "kind": "created", "severity": "low",
+         "ts_utc": at.isoformat(), "path": r"C:\a\b\c\d\e\x9f3kq2mz.exe",
+         "bytes": 2000, "detail": None},
+        {"source": "network", "kind": "connect", "severity": "low",
+         "ts_utc": at.isoformat(), "process_name": "rclone.exe",
+         "dest_host": "r3---sn-abc.googlevideo.com", "dest_ip": "1.2.3.4",
+         "dest_port": 4444, "detail": '{"scope": "public"}'},
+        {"source": "network", "kind": "connect", "severity": "low",
+         "ts_utc": at.isoformat(), "process_name": "rclone.exe",
+         "dest_host": "r7---sn-xyz.googlevideo.com", "dest_ip": "1.2.3.9",
+         "dest_port": 443, "detail": '{"scope": "public"}'},
+        {"source": "persistence", "kind": "added", "severity": "high",
+         "ts_utc": at.isoformat(), "path": "HKCU\\Run\\evil", "detail": None},
+    ]
+    f = window_features(events, when=at)
+    assert f["log_n_events"] == pytest_approx(math_log1p(5))
+    assert f["n_sensitive"] == 1.0, "passport.pdf must score sensitive"
+    assert f["log_n_executable"] == pytest_approx(math_log1p(1))
+    assert f["frac_high"] == pytest_approx(1 / 5)
+    assert f["frac_medium"] == pytest_approx(1 / 5)
+    assert f["n_persist_added"] == 1.0
+    assert f["n_uncommon_ports"] == 1.0, "4444 is uncommon, 443 is not"
+    assert f["log_total_bytes"] == pytest_approx(math_log1p(3000))
+    # Both CDN hostnames collapse to one destination key, but remain two distinct hosts.
+    assert f["log_distinct_dest_keys"] == pytest_approx(math_log1p(1))
+    assert f["log_distinct_dests"] == pytest_approx(math_log1p(2))
+    assert f["n_public_dests"] == 2.0
+
+    # A random-looking name must score higher entropy than a real word.
+    assert name_entropy("x9f3kq2mz.exe") > name_entropy("invoice.pdf")
+    assert name_entropy(None) == 0.0 and name_entropy("a") == 0.0
+    assert path_depth(r"C:\a\b\c.txt") == 3 and path_depth(None) == 0
+    assert f["max_path_depth"] == 6.0
+
+    # The vector must follow schema order, not dict insertion order.
+    vector = to_vector(f)
+    assert vector[FEATURE_NAMES.index("n_sensitive")] == 1.0
+    assert WINDOW_MINUTES == 5
+    print(f"ok  window features ({len(FEATURE_NAMES)} features)")
+
+
+def math_log1p(x):
+    import math
+    return math.log1p(x)
+
+
+def pytest_approx(expected, tol=1e-9):
+    class _Approx:
+        def __eq__(self, other):
+            return abs(other - expected) < tol
+
+        def __repr__(self):
+            return f"~{expected}"
+    return _Approx()
+
+
+def test_window_bucketing() -> None:
+    from ml.anomaly.features import fill_empty_windows, group_windows, parse_ts
+
+    events = [{"ts_utc": "2026-07-25T03:01:00+00:00"},
+              {"ts_utc": "2026-07-25T03:04:59+00:00"},
+              {"ts_utc": "2026-07-25T03:05:00+00:00"},
+              {"ts_utc": "2026-07-25T03:25:00+00:00"}]
+    windows = group_windows(events)
+    assert sorted(windows) == ["2026-07-25T03:00", "2026-07-25T03:05", "2026-07-25T03:25"]
+    assert len(windows["2026-07-25T03:00"]) == 2, "03:04:59 belongs to the 03:00 window"
+
+    filled = fill_empty_windows(windows, parse_ts(events[0]["ts_utc"]),
+                               parse_ts(events[-1]["ts_utc"]))
+    assert len(filled) == 6, "03:00..03:25 is six 5-minute windows"
+    assert filled["2026-07-25T03:15"] == [], "gaps become empty windows, not absences"
+    assert sum(len(v) for v in filled.values()) == 4, "filling must not invent events"
+    print("ok  window bucketing")
 
 
 def test_notifier_gate() -> None:
@@ -640,6 +742,8 @@ if __name__ == "__main__":
         test_pescan_without_venv(tmp / "k")
     test_pe_detection()
     test_ember_feature_names()
+    test_window_features()
+    test_window_bucketing()
     test_notifier_gate()
     test_settings_validation()
     test_sensitivity()

@@ -302,6 +302,14 @@ class Store:
                 "SELECT source, COUNT(*) c FROM events WHERE substr(ts_utc,1,13)=? "
                 "GROUP BY source", (hour_key,))}
 
+    def events_in_window(self, start_iso: str, end_iso: str) -> list[dict]:
+        """Events in [start, end). Excludes 'system' so the monitor's own bookkeeping
+        never becomes a feature of the behaviour being modelled."""
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM events WHERE ts_utc >= ? AND ts_utc < ? "
+                "AND source != 'system' ORDER BY ts_utc", (start_iso, end_iso))]
+
     def first_event_ts(self) -> str | None:
         with self._lock:
             return self._db.execute("SELECT MIN(ts_utc) t FROM events").fetchone()["t"]
