@@ -99,8 +99,9 @@ def signature_state(path: str) -> str:
 class ProcessWatcher(Poller):
     interval = 5.0
 
-    def __init__(self, store, cfg):
+    def __init__(self, store, cfg, scanner=None):
         super().__init__(store, cfg)
+        self.scanner = scanner
         self._seen: set[tuple[int, float]] = set()
         self._baselined = False
 
@@ -146,6 +147,11 @@ class ProcessWatcher(Poller):
             pass
         if parent.lower() in DOC_PARENTS and name.lower() in SCRIPT_HOSTS:
             reasons.append(f"script host spawned by {parent}")
+
+        # Hand the executable to the ML scanner. Fire-and-forget: it hashes, checks the
+        # cache and runs inference on its own thread, so this returns immediately.
+        if self.scanner is not None and exe:
+            self.scanner.submit(exe)
 
         if not reasons and not self.cfg.get("procs_log_all", True):
             return

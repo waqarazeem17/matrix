@@ -29,8 +29,9 @@ except Exception:
 
 
 class _Handler(FileSystemEventHandler):
-    def __init__(self, store, cfg):
+    def __init__(self, store, cfg, scanner=None):
         self.store = store
+        self.scanner = scanner
         self.ignore = cfg["ignore_globs"]
         self._last_modify: dict[str, float] = {}
         self._deletes: deque[float] = deque(maxlen=MASS_DELETE_COUNT * 4)
@@ -53,7 +54,10 @@ class _Handler(FileSystemEventHandler):
             if score >= 2:
                 kw.setdefault("severity", "high")
                 kw["detail"] = {"sensitive": why}
-        self.store.add_event("files", kind, path=path, bytes=size, **kw)
+        event = self.store.add_event("files", kind, path=path, bytes=size, **kw)
+        # An executable appearing in a watched folder is exactly what the PE model is for.
+        if self.scanner is not None and kind in ("created", "modified", "removable_write"):
+            self.scanner.submit(path, event_id=(event or {}).get("id"))
 
     def on_created(self, event):
         self._emit("created", event.src_path)
@@ -87,11 +91,11 @@ class _Handler(FileSystemEventHandler):
 
 
 class FileWatcher:
-    def __init__(self, store, cfg):
+    def __init__(self, store, cfg, scanner=None):
         self.store = store
         self.cfg = cfg
         self.observer = Observer()
-        self.handler = _Handler(store, cfg)
+        self.handler = _Handler(store, cfg, scanner)
         self.watches: dict[str, object] = {}
 
     def start(self) -> None:

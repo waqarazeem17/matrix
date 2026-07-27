@@ -84,8 +84,67 @@ reimplementation is precisely the train/serve skew the schema check exists to ca
 
 ## Commands
 
-Filled in per phase. Currently available:
+Run these with `.venv-ml` activated, from the repository root.
+
+### EMBER — PE malware classification
 
 ```bash
-python -c "from ml.common import Registry; print(Registry().summary())"
+python -m ml.ember.download
 ```
+```bash
+python -m ml.ember.prepare
+```
+```bash
+python -m ml.ember.train
+```
+```bash
+python -m ml.ember.evaluate
+```
+
+`download` fetches ~3 GB compressed (~10 GB extracted) of **pre-extracted features** — no
+executables, nothing malicious, nothing is ever run. If the URL has moved, grab the archive
+from the EMBER repo and pass `--from-local <path>`.
+
+`prepare` vectorises the raw JSONL into memmapped matrices. Expect tens of minutes.
+
+`train` takes a long time at default settings (1000 boosting rounds, 2048 leaves, ~600k
+labelled rows). For a first pass:
+
+```bash
+python -m ml.ember.train --rows 200000 --num-iterations 200
+```
+
+It registers the model as **disabled with no metrics**. Only `evaluate` flips it to active,
+and only `evaluate` can write a metrics field.
+
+`evaluate` scores the held-out test split and also picks the **operating threshold** at a
+target false-positive rate (default 1%) rather than defaulting to 0.5. On a personal machine
+0.5 is the wrong operating point — one false positive a day makes the tool unusable. Matrix
+reads the stored threshold; it is not hardcoded anywhere.
+
+Test one file by hand:
+
+```bash
+python -m ml.ember.inference --path C:\Windows\System32\notepad.exe
+```
+
+### Inspect the registry
+
+```bash
+python -c "import json;from ml.common import Registry;print(json.dumps(Registry().summary(),indent=2))"
+```
+
+## How Matrix runs inference without ML dependencies
+
+Matrix's own environment has no numpy, lightgbm or lief. `matrix/pescan.py` starts
+
+```
+.venv-ml\Scripts\python.exe -m ml.ember.inference --serve
+```
+
+as a long-lived child process and talks JSON-lines over pipes. That buys three things: the
+model loads once instead of per file, the heavy dependencies stay out of the monitor, and a
+`lief` crash on a malformed PE kills a restartable child rather than your security monitor.
+
+If `.venv-ml` does not exist, the dashboard reports the model as unavailable with that
+reason and every collector keeps working.

@@ -79,8 +79,14 @@ def load() -> dict:
     HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     cfg = dict(DEFAULTS)
     if CONFIG_PATH.exists():
-        with CONFIG_PATH.open("rb") as fh:
-            cfg.update(tomllib.load(fh))
+        try:
+            with CONFIG_PATH.open("rb") as fh:
+                cfg.update(tomllib.load(fh))
+        except (tomllib.TOMLDecodeError, OSError) as exc:
+            # A hand-edited config with a typo must not stop the monitor from starting.
+            # Defaults are always a safe fallback; the broken file is left alone so the
+            # user can fix it rather than having their settings silently destroyed.
+            print(f"WARNING: {CONFIG_PATH} could not be read ({exc}); using defaults")
     cfg["watch_dirs"] = [
         str(Path(os.path.expandvars(d)).resolve())
         for d in cfg["watch_dirs"]
@@ -164,8 +170,11 @@ def save(changes: dict) -> Path:
     HOME.mkdir(parents=True, exist_ok=True)
     raw: dict = {}
     if CONFIG_PATH.exists():
-        with CONFIG_PATH.open("rb") as fh:
-            raw = tomllib.load(fh)
+        try:
+            with CONFIG_PATH.open("rb") as fh:
+                raw = tomllib.load(fh)
+        except (tomllib.TOMLDecodeError, OSError):
+            raw = {}  # unparseable: rewrite from defaults rather than refuse to save
     raw.update(changes)
     body = ["# Matrix config. Edited by hand or from the dashboard's settings tab.\n"]
     body += [f"{k} = {_toml_value(v)}\n" for k, v in raw.items()
@@ -179,17 +188,30 @@ def write_default_config() -> Path:
     if CONFIG_PATH.exists():
         return CONFIG_PATH
     HOME.mkdir(parents=True, exist_ok=True)
+    # Every value goes through _toml_value. Windows paths are the reason: in a TOML basic
+    # string "C:\Users\..." makes \U a unicode escape, so a hand-built line produces a file
+    # that cannot be parsed back -- which stopped Matrix starting a second time.
+    def line(key, comment=""):
+        return f"{key} = {_toml_value(DEFAULTS[key])}" + (f"  # {comment}" if comment else "") + "\n"
+
     lines = [
         "# Matrix config. Delete any line to fall back to its default.\n",
-        f"port = {DEFAULTS['port']}\n",
-        f'toast_min_severity = "{DEFAULTS["toast_min_severity"]}"  # low | medium | high\n',
-        f"toast_max_per_min = {DEFAULTS['toast_max_per_min']}\n",
-        f"retention_days = {DEFAULTS['retention_days']}\n",
-        f"watch_removable = {str(DEFAULTS['watch_removable']).lower()}\n",
-        f"correlate_window_sec = {DEFAULTS['correlate_window_sec']}\n",
-        "\nwatch_dirs = [\n",
-        *[f'  "{d}",\n' for d in DEFAULTS["watch_dirs"]],
-        "]\n",
+        line("port", "restart required"),
+        line("toast_min_severity", "low | medium | high"),
+        line("toast_max_per_min"),
+        line("retention_days", "database only; the CSV archive is never pruned"),
+        line("watch_removable"),
+        line("correlate_window_sec"),
+        "\n# --- behaviour analysis ---\n",
+        line("analysis"),
+        line("analysis_warmup_hours"),
+        line("spike_sigma"),
+        "\n# --- AI layer (models live under ml/) ---\n",
+        line("ml_enabled"),
+        line("ml_shadow_mode", "record predictions without changing severity"),
+        line("ml_scan_pe"),
+        "\n",
+        line("watch_dirs"),
     ]
     CONFIG_PATH.write_text("".join(lines), encoding="utf-8")
     return CONFIG_PATH

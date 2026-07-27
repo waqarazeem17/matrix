@@ -5,6 +5,7 @@ confined to this file and everything it emits is stamped confidence='inferred'.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -140,6 +141,8 @@ _SEVERITY = {
     ("correlate", "possible_upload"): "medium",
     ("analysis", "novel_destination"): "medium",
     ("analysis", "volume_spike"): "high",
+    ("ml", "pe_malware"): "high",
+    ("ml", "pe_suspicious"): "medium",
     ("persistence", "added"): "high",
     ("persistence", "removed"): "medium",
     ("devices", "usb_added"): "medium",
@@ -198,12 +201,22 @@ def describe(row: dict) -> tuple[str, str]:
     if src == "correlate":
         lead = "Possible upload of a sensitive file" if is_sensitive(row.get("path")) \
             else "Possible upload"
-        certainty = "inferred" if row.get("confidence") == "inferred" else "pid match"
+        # Only an explicit 'exact' earns "pid match". Absent or unknown confidence is
+        # described as inferred -- never claim certainty we cannot prove.
+        certainty = "pid match" if row.get("confidence") == "exact" else "inferred"
         return lead, f"{name or 'a watched file'} -> {dest} via {who} ({certainty})"
     if src == "analysis":
         if kind == "novel_destination":
             return "First contact with a new host", f"{who} -> {dest}, never seen before"
         return "Unusual activity volume", row.get("detail") or ""
+    if src == "ml":
+        try:
+            probability = json.loads(row.get("detail") or "{}").get("malware_probability")
+        except ValueError:
+            probability = None
+        verdict = "likely malicious" if kind == "pe_malware" else "suspicious"
+        pct = f" ({probability:.0%})" if isinstance(probability, (int, float)) else ""
+        return f"Executable {verdict}{pct}", name or row.get("path") or ""
     if src == "downloads":
         return "Download", f"{name} from {row.get('dest_host') or row.get('url') or '?'}"
     if src == "persistence":

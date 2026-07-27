@@ -100,6 +100,7 @@ class MLBridge:
         for row in summaries.values():
             models.append({**row, "loaded": row["name"] in self._loaded})
 
+        scanner = getattr(self, "_scanner", None)
         return {
             "enabled": self.enabled,
             "shadow_mode": self.shadow,
@@ -108,6 +109,7 @@ class MLBridge:
             "models": models,
             "any_available": any(m["available"] for m in models),
             "counts": self.store.ml_counts(),
+            "pescan": scanner.status() if scanner else {"enabled": False},
         }
 
     # ---- loading ----
@@ -139,9 +141,23 @@ class MLBridge:
 
     # ---- prediction (filled in by later phases) ----
 
+    def attach_scanner(self, scanner) -> None:
+        """PEScanner owns the inference subprocess; the bridge just routes to it."""
+        self._scanner = scanner
+
     def predict_file(self, path: str, file_hash: str | None = None):
-        """PE malware inference. Phase 2."""
-        return None
+        """Queue a PE for static analysis. Returns True if accepted, never blocks.
+
+        Deliberately fire-and-forget: collectors call this from their own threads and the
+        verdict lands in ml_predictions plus, if positive, an `ml/pe_*` event.
+        """
+        scanner = getattr(self, "_scanner", None)
+        if scanner is None or not self.enabled:
+            return None
+        try:
+            return scanner.submit(path)
+        except Exception:
+            return None   # a scan that cannot be queued must never disturb a collector
 
     def score_window(self, window: dict):
         """Behavioural anomaly inference. Phase 3."""

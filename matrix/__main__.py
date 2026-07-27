@@ -11,7 +11,7 @@ import threading
 import time
 import webbrowser
 
-from . import (analyze, config, ml_bridge, notify, rules, server, supervisor,
+from . import (analyze, config, ml_bridge, notify, pescan, rules, server, supervisor,
                store as store_mod)
 
 
@@ -40,8 +40,13 @@ def main(argv=None) -> int:
     # Discovery only -- no model is loaded until something actually needs a prediction,
     # and a missing ml/ directory or missing artifacts are both non-events.
     ml = ml_bridge.MLBridge(cfg, store)
+    # The scanner thread starts regardless; it only spawns the .venv-ml inference process
+    # the first time something is actually submitted, and reports why if it cannot.
+    scanner = pescan.PEScanner(store, cfg)
+    scanner.start()
+    ml.attach_scanner(scanner)
 
-    sup = supervisor.Supervisor(store, cfg)
+    sup = supervisor.Supervisor(store, cfg, scanner=scanner)
     running = sup.apply(cfg["collectors"])
 
     threading.Thread(target=_retention_loop, args=(store, cfg), daemon=True,
@@ -73,6 +78,7 @@ def main(argv=None) -> int:
         pass
     finally:
         analyzer.stop()
+        scanner.stop()
         sup.stop_all()
         httpd.shutdown()
         store.close()

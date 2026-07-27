@@ -31,7 +31,10 @@ def test_store_and_csv(tmp: Path) -> None:
     assert len(store.query(source="files")) == 1
     assert len(store.query(source="files,persistence")) == 2, "comma sources must OR"
     assert len(store.query(q="evil")) == 1, "search must hit path"
-    assert store.query(severity="high") == []
+    high = store.query(severity="high")
+    assert len(high) == 1 and high[0]["source"] == "persistence", \
+        "a new startup entry is high severity straight from the severity table"
+    assert store.query(severity="medium") == []
 
     csvs = list((tmp / "history").glob("matrix-*.csv"))
     assert len(csvs) == 1, csvs
@@ -379,6 +382,78 @@ def test_ml_bridge_degrades(tmp: Path) -> None:
     print("ok  ml bridge degrades gracefully")
 
 
+def test_pe_detection() -> None:
+    from matrix.pescan import is_pe_candidate
+    from ml.ember.inference import looks_like_pe
+
+    assert is_pe_candidate(r"C:\x\a.EXE") and is_pe_candidate("b.dll")
+    assert is_pe_candidate("driver.sys") and not is_pe_candidate("notes.txt")
+    assert not is_pe_candidate(None) and not is_pe_candidate("")
+
+    # A real PE: MZ, e_lfanew at 0x3C pointing at a "PE\0\0" signature.
+    pe = bytearray(b"MZ" + b"\0" * 0x3E)
+    pe[0x3C:0x40] = (0x40).to_bytes(4, "little")
+    pe += b"PE\0\0" + b"\0" * 64
+    assert looks_like_pe(bytes(pe))
+
+    assert not looks_like_pe(b"MZ" + b"\0" * 200), "MZ alone is not a PE"
+    assert not looks_like_pe(b"#!/bin/sh\n")
+    assert not looks_like_pe(b"MZ"), "must not index past a truncated header"
+    truncated = bytearray(b"MZ" + b"\0" * 0x3E)
+    truncated[0x3C:0x40] = (0xFFFF).to_bytes(4, "little")  # offset beyond the file
+    assert not looks_like_pe(bytes(truncated)), "out-of-range e_lfanew must not crash"
+    print("ok  PE detection")
+
+
+def test_pescan_without_venv(tmp: Path) -> None:
+    """Everything must degrade to 'unavailable' when .venv-ml does not exist."""
+    from matrix.pescan import PEScanner
+
+    store = new_store(tmp)
+    scanner = PEScanner(store, {"ml_enabled": True, "ml_scan_pe": True, "ml_max_file_mb": 64})
+
+    assert scanner.submit("notes.txt") is False, "non-PE paths are not queued"
+    assert scanner.submit(r"C:\x\thing.exe") is True
+    assert scanner.submit(r"C:\x\thing.exe") is False, "already queued, not queued twice"
+    assert scanner.stats["submitted"] == 1
+
+    scanner.cfg["ml_enabled"] = False
+    assert scanner.submit(r"C:\x\other.exe") is False, "disabling AI stops submissions"
+    scanner.cfg["ml_enabled"] = True
+
+    status = scanner.status()
+    assert status["available"] is False, "no worker has been started yet"
+    if not status["venv_present"]:
+        # Only probe when we know it will fail -- otherwise this spawns a real subprocess.
+        assert scanner.worker.start() is False
+        assert "setup_venv" in scanner.worker.error, scanner.worker.error
+
+    # a real scan attempt with no worker records nothing and raises nothing
+    scanner._scan(str(tmp / "missing.exe"), None)
+    assert store.ml_recent() == []
+    store.close()
+    print("ok  pescan degrades without the ML venv")
+
+
+def test_ember_feature_names() -> None:
+    """The hardcoded EMBER v2 layout must sum to the documented dimensionality."""
+    from ml.ember.features import EXPECTED_DIM, FEATURE_GROUPS_V2, names_from_groups
+
+    assert sum(d for _, d in FEATURE_GROUPS_V2) == EXPECTED_DIM == 2381
+    names = names_from_groups()
+    assert len(names) == EXPECTED_DIM == len(set(names)), "feature names must be unique"
+    assert names[0] == "ByteHistogram[0]"
+    assert names[-1] == "DataDirectories[29]"
+
+    from ml.ember.features import schema_without_ember
+    schema = schema_without_ember("1.0")
+    assert schema.dim == EXPECTED_DIM
+    assert schema.features == names, \
+        "the no-ember fallback must produce identical names, or artifacts trained one " \
+        "way would not validate the other way"
+    print("ok  ember feature layout")
+
+
 def test_notifier_gate() -> None:
     cfg = {"toast_min_severity": "medium", "toast_max_per_min": 2, "mute": []}
     n = notify.Notifier(cfg)
@@ -457,20 +532,34 @@ def test_config_save(tmp: Path) -> None:
     original_home, original_path = config.HOME, config.CONFIG_PATH
     config.HOME, config.CONFIG_PATH = tmp, tmp / "config.toml"
     try:
+        import tomllib
         config.CONFIG_PATH.write_text(
             'port = 9999\nwatch_dirs = ["Z:\\\\gone"]\n', encoding="utf-8")
         config.save({"toast_max_per_min": 7, "mute": ["files/created"],
                      "procs_log_all": False})
-        text = config.CONFIG_PATH.read_text(encoding="utf-8")
-
-        import tomllib
-        raw = tomllib.loads(text)
+        raw = tomllib.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))
         assert raw["toast_max_per_min"] == 7
         assert raw["mute"] == ["files/created"]
         assert raw["procs_log_all"] is False, "bools must not round-trip as strings"
         assert raw["port"] == 9999, "hand-written keys must survive a save"
         assert raw["watch_dirs"] == ["Z:\\gone"], \
             "a watch dir on an unplugged drive must not be pruned by saving"
+
+        # The generated default config must be valid TOML. Windows paths are the trap:
+        # in a basic string "C:\Users\..." reads \U as a unicode escape, which produced a
+        # file Matrix wrote on first run and then could not parse on the second.
+        config.CONFIG_PATH.unlink()
+        written = config.write_default_config()
+        reparsed = tomllib.loads(written.read_text(encoding="utf-8"))
+        assert reparsed["watch_dirs"] == config.DEFAULTS["watch_dirs"], reparsed["watch_dirs"]
+        assert "\\\\" not in reparsed["watch_dirs"][0], "escaping must not survive parsing"
+        assert reparsed["ml_enabled"] is True and reparsed["analysis"] is True
+
+        # A corrupt config must degrade to defaults, not stop Matrix from starting.
+        config.CONFIG_PATH.write_text('watch_dirs = ["C:\\Users\\x"]\n', encoding="utf-8")
+        assert config.load()["port"] == config.DEFAULTS["port"]
+        config.save({"port": 1234})   # and saving over it must still work
+        assert tomllib.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))["port"] == 1234
     finally:
         config.HOME, config.CONFIG_PATH = original_home, original_path
     print("ok  config save round-trip")
@@ -484,10 +573,18 @@ def test_pure_helpers() -> None:
     assert rules.should_ignore("C:/u/AppData/Local/x", globs), "forward slashes normalise"
     assert not rules.should_ignore(r"C:\u\Documents\cv.pdf", globs)
 
-    title, body = rules.describe({"source": "correlate", "kind": "possible_upload",
-                                 "path": r"C:\u\cv.pdf", "dest_host": "drive.google.com",
-                                 "process_name": "chrome.exe"})
+    upload = {"source": "correlate", "kind": "possible_upload", "path": r"C:\u\cv.pdf",
+              "dest_host": "drive.google.com", "process_name": "chrome.exe"}
+    title, body = rules.describe(upload)
     assert "inferred" in body and "cv.pdf" in body, body
+    assert "sensitive" not in title.lower(), \
+        "'cv' is one weak keyword (score 1) -- below the bar, so no escalation"
+    assert "sensitive" in rules.describe(
+        {**upload, "path": r"C:\u\passport.pdf"})[0].lower()
+    # a missing confidence must never be described as a confirmed pid match
+    assert "pid match" not in body
+    assert "pid match" in rules.describe({**upload, "confidence": "exact"})[1]
+    assert "inferred" in rules.describe({**upload, "confidence": "inferred"})[1]
 
     # 13300000000000000 us since 1601 == 2022-03-03T09:46:40Z
     assert _webkit_to_dt(13_300_000_000_000_000).year == 2022
@@ -496,7 +593,9 @@ def test_pure_helpers() -> None:
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as d:
+    # ignore_cleanup_errors: on Windows a failed assertion leaves the store's CSV handle
+    # open, and the resulting rmtree error otherwise buries the actual failure.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         tmp = Path(d)
         test_store_and_csv(tmp / "a")
         test_snapshot_diff(tmp / "b")
@@ -508,6 +607,9 @@ if __name__ == "__main__":
         test_feature_schema(tmp / "h")
         test_model_registry(tmp / "i")
         test_ml_bridge_degrades(tmp / "j")
+        test_pescan_without_venv(tmp / "k")
+    test_pe_detection()
+    test_ember_feature_names()
     test_notifier_gate()
     test_settings_validation()
     test_sensitivity()

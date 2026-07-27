@@ -147,6 +147,21 @@ td.num { color: var(--mute); text-align: right; white-space: nowrap; }
 .sev-medium { color: var(--amber); border-color: #4d3a00; }
 .sev-high { color: var(--red); border-color: #4d0f16; background: #1a0508; }
 
+.pager {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line);
+}
+.pager button:disabled { opacity: .3; cursor: default; }
+.pager button:disabled:hover { color: var(--dim); border-color: var(--line); }
+
+footer {
+  margin-top: 34px; padding-top: 14px; border-top: 1px solid var(--line);
+  text-align: center; font-size: 11px; letter-spacing: .12em; color: var(--mute);
+}
+footer a { color: var(--green); text-decoration: none; }
+footer a:hover { text-shadow: 0 0 8px rgba(0, 255, 102, .6); }
+footer .sep { margin: 0 8px; opacity: .5; }
+
 /* ---- settings ---- */
 .row {
   display: flex; align-items: center; gap: 10px;

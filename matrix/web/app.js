@@ -38,13 +38,32 @@ const fmtTime = (iso) => {
     hour: "2-digit", minute: "2-digit", second: "2-digit" });
 };
 
-const params = () => {
+const PAGE_SIZE = 50;
+let page = 0;
+
+// Filters only. Export uses these alone so "EXPORT CSV" gives the whole filtered set,
+// not just the 50 rows currently on screen.
+const filterParams = () => {
   const p = new URLSearchParams();
   if (TABS[active].source) p.set("source", TABS[active].source);
   if ($("q").value.trim()) p.set("q", $("q").value.trim());
   if ($("sev").value) p.set("severity", $("sev").value);
   return p;
 };
+
+const pageParams = () => {
+  const p = filterParams();
+  p.set("offset", String(page * PAGE_SIZE));
+  // One extra row is the cheapest way to know whether a next page exists -- no COUNT(*)
+  // over the whole table on every 2-second poll.
+  p.set("limit", String(PAGE_SIZE + 1));
+  return p;
+};
+
+function goToPage(n) {
+  page = Math.max(0, n);
+  refresh();
+}
 
 // ---------- tabs / views ----------
 
@@ -56,6 +75,7 @@ function renderTabs() {
     if (i === active) b.className = "active";
     b.onclick = () => {
       active = i;
+      page = 0;                       // a new tab is a new result set
       renderTabs();
       const settings = !!TABS[active].settings;
       $("settings-view").hidden = !settings;
@@ -88,6 +108,17 @@ function renderList(el, items, empty) {
     : `<li class="empty">${empty}</li>`;
 }
 
+function renderPager(shown, hasNext) {
+  $("prev").disabled = page === 0;
+  $("next").disabled = !hasNext;
+  const first = page * PAGE_SIZE;
+  $("pageinfo").textContent = shown
+    ? `rows ${first + 1}-${first + shown} · page ${page + 1}`
+    : `page ${page + 1} · empty`;
+  $("livenote").textContent = page > 0
+    ? "live updates paused while paging" : "";
+}
+
 function renderRows(rows) {
   const body = $("events").tBodies[0];
   if (!rows.length) {
@@ -112,20 +143,27 @@ function renderRows(rows) {
   $("rowcount").textContent = `${rows.length} rows`;
 }
 
-async function refresh() {
+async function refresh(opts = {}) {
   const onSettings = !!TABS[active].settings;
-  const p = params();
-  p.set("limit", "300");
+  // Past page 1 the timer must not re-fetch rows: new events shift every offset, so the
+  // table would reshuffle under you mid-read. Paging or filtering still refreshes.
+  const frozen = opts.fromTimer && page > 0;
+  const wantRows = !onSettings && !frozen;
   try {
     // On the settings tab only the header pills need updating; skip the heavy queries.
     const [rows, stats, state] = await Promise.all([
-      onSettings ? null : fetch("/api/events?" + p).then((r) => r.json()),
+      wantRows ? fetch("/api/events?" + pageParams()).then((r) => r.json()) : null,
       onSettings ? null : fetch("/api/stats").then((r) => r.json()),
       fetch("/api/state").then((r) => r.json()),
     ]);
 
     if (!onSettings) {
-      renderRows(rows);
+      if (rows) {
+        const hasNext = rows.length > PAGE_SIZE;
+        const visible = rows.slice(0, PAGE_SIZE);
+        renderRows(visible);
+        renderPager(visible.length, hasNext);
+      }
       renderBars(stats.hourly);
       const bySev = Object.fromEntries(stats.by_severity.map((s) => [s.severity, s.c]));
       $("c-total").textContent = stats.total;
@@ -141,7 +179,7 @@ async function refresh() {
       $("foot").textContent =
         `watching ${state.watch_dirs.length} folders · collectors: ` +
         `${state.collectors.join(" ")} · csv archive: ${state.history_dir}`;
-      $("export").href = "/api/export.csv?" + params();
+      $("export").href = "/api/export.csv?" + filterParams();
     }
 
     const h = Math.floor(state.uptime_sec / 3600), m = Math.floor(state.uptime_sec % 3600 / 60);
@@ -259,11 +297,18 @@ async function saveSettings() {
 // ---------- wiring ----------
 
 let debounce;
-$("q").oninput = () => { clearTimeout(debounce); debounce = setTimeout(refresh, 300); };
-$("sev").onchange = refresh;
-$("p-pause").onclick = () => fetch("/api/pause", { method: "POST" }).then(refresh);
+// Any change to what is being listed sends you back to page 1 -- staying on page 7 of a
+// different result set is never what you meant.
+$("q").oninput = () => {
+  clearTimeout(debounce);
+  debounce = setTimeout(() => goToPage(0), 300);
+};
+$("sev").onchange = () => goToPage(0);
+$("prev").onclick = () => goToPage(page - 1);
+$("next").onclick = () => goToPage(page + 1);
+$("p-pause").onclick = () => fetch("/api/pause", { method: "POST" }).then(() => refresh());
 $("s-save").onclick = saveSettings;
 
 renderTabs();
 refresh();
-setInterval(refresh, 2000);
+setInterval(() => refresh({ fromTimer: true }), 2000);

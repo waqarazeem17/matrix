@@ -26,3 +26,10 @@ torch>=2.2
 
 # --- Evaluation reports (phase 8) ---
 matplotlib>=3.8
+
+# --- Notebooks (ml/notebooks/) ---
+# nbconvert lets the training notebook be executed headlessly and re-saved with its
+# outputs, so the curves can be produced without an interactive Jupyter session.
+jupyter>=1.0
+nbconvert>=7.0
+ipykernel>=6.29

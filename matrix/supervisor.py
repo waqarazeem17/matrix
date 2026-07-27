@@ -11,9 +11,10 @@ from .collectors import devices, downloads, files, network, persistence, procs, 
 
 
 class Supervisor:
-    def __init__(self, store, cfg):
+    def __init__(self, store, cfg, scanner=None):
         self.store = store
         self.cfg = cfg
+        self.scanner = scanner   # PEScanner, or None when the AI layer is off
         self.running: dict[str, object] = {}
         self.file_watcher = None
         self.sysmon_state = {"enabled": False, "reason": "not started"}
@@ -28,7 +29,7 @@ class Supervisor:
     def _build(self, name: str):
         store, cfg = self.store, self.cfg
         if name == "files":
-            self.file_watcher = files.FileWatcher(store, cfg)
+            self.file_watcher = files.FileWatcher(store, cfg, scanner=self.scanner)
             return self.file_watcher
         if name == "network":
             return network.NetworkWatcher(store, cfg)
@@ -40,7 +41,7 @@ class Supervisor:
             return devices.DeviceWatcher(store, cfg, on_added=self._on_drive(True),
                                          on_removed=self._on_drive(False))
         if name == "procs":
-            return procs.ProcessWatcher(store, cfg)
+            return procs.ProcessWatcher(store, cfg, scanner=self.scanner)
         if name == "sysmon":
             watcher = sysmon.SysmonWatcher(store, cfg)
             self.sysmon_state = {"enabled": watcher.enabled, "reason": watcher.reason}
