@@ -79,6 +79,10 @@ class EmberPredictor:
             raise FeatureSchemaMismatch(
                 f"installed ember produces {self.features.dim} features but the model was "
                 f"trained on {self.schema.dim} -- retrain or fix the ember version")
+        # Names, not just the count. A model trained elsewhere (Kaggle, Colab) can produce
+        # 2381 features in a different order; the dimension check would wave that through
+        # and every prediction after it would be quietly wrong.
+        check(self.schema, names=self.features.names())
 
     def classify(self, probability: float) -> str:
         if probability >= self.threshold:
