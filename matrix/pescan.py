@@ -101,8 +101,15 @@ class _Worker:
         result: list = []
 
         def read():
+            # Skip anything that is not a JSON object. Libraries in the child process can
+            # print to stdout (ember's lief-version warning does exactly this), and one
+            # stray line must not desynchronise the protocol for the rest of the session.
             try:
-                result.append(self.proc.stdout.readline())
+                while True:
+                    line = self.proc.stdout.readline()
+                    if not line or line.lstrip().startswith("{"):
+                        result.append(line)
+                        return
             except (OSError, ValueError):
                 result.append("")
 

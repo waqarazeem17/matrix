@@ -361,25 +361,53 @@ def test_model_registry(tmp: Path) -> None:
 
 
 def test_ml_bridge_degrades(tmp: Path) -> None:
+    from matrix import ml_bridge
     from matrix.ml_bridge import MLBridge
 
     store = new_store(tmp)
-    bridge = MLBridge({"ml_enabled": True, "ml_shadow_mode": True}, store)
-    status = bridge.status()
-    assert {m["name"] for m in status["models"]} >= {"EMBER-LightGBM", "IsolationForest",
-                                                     "DeepLog"}
-    assert all(not m["available"] for m in status["models"]), \
-        "nothing is trained yet, so nothing may report as available"
-    assert all(m["metrics"] == {} for m in status["models"]), "no metrics may be invented"
-    assert status["any_available"] is False
-    assert status["counts"]["predictions"] == 0
+    tmp.mkdir(parents=True, exist_ok=True)
 
-    off = MLBridge({"ml_enabled": False}, store)
-    assert off.status()["enabled"] is False
-    assert off.model_state("EMBER-LightGBM") == (False, "AI disabled in settings")
-    assert off.predict_file("x.exe") is None, "prediction must be a no-op, not an error"
+    # Hermetic: point at an empty registry so this asserts the same thing whether or not
+    # a model happens to be trained on the machine running the tests.
+    empty = tmp / "registry.json"
+    empty.write_text('{"models": []}', encoding="utf-8")
+    real_path = ml_bridge.REGISTRY_PATH
+    ml_bridge.REGISTRY_PATH = empty
+    try:
+        bridge = MLBridge({"ml_enabled": True, "ml_shadow_mode": True}, store)
+        status = bridge.status()
+        assert {m["name"] for m in status["models"]} >= {"EMBER-LightGBM",
+                                                         "IsolationForest", "DeepLog"}
+        assert all(not m["available"] for m in status["models"]), \
+            "an empty registry means nothing may report as available"
+        assert all(m["metrics"] == {} for m in status["models"]), "no metrics may be invented"
+        assert all(m["reason"] for m in status["models"]), "unavailable needs a reason"
+        assert status["any_available"] is False
+        assert status["counts"]["predictions"] == 0
+
+        off = MLBridge({"ml_enabled": False}, store)
+        assert off.status()["enabled"] is False
+        assert off.model_state("EMBER-LightGBM") == (False, "AI disabled in settings")
+        assert off.predict_file("x.exe") is None, "prediction must be a no-op, not an error"
+    finally:
+        ml_bridge.REGISTRY_PATH = real_path
+
+    # Against the machine's actual registry, whatever state it is in, the invariants that
+    # matter must hold: nothing claims availability without an artifact on disk, and
+    # nothing reports metrics unless an evaluation produced them.
+    live = MLBridge({"ml_enabled": True}, store).status()
+    for model in live["models"]:
+        if model["available"]:
+            artifact = ml_bridge.REPO_ROOT / model["artifact"]
+            assert artifact.exists(), f"{model['name']} available but {artifact} missing"
+            assert model["evaluated"] and model["metrics"], \
+                f"{model['name']} is active without evaluation metrics"
+        else:
+            assert model["reason"], f"{model['name']} unavailable with no reason given"
+        assert model["evaluated"] == bool(model["metrics"])
     store.close()
-    print("ok  ml bridge degrades gracefully")
+    print(f"ok  ml bridge invariants ({sum(m['available'] for m in live['models'])} "
+          f"model(s) live)")
 
 
 def test_pe_detection() -> None:
@@ -442,8 +470,10 @@ def test_ember_feature_names() -> None:
     assert sum(d for _, d in FEATURE_GROUPS_V2) == EXPECTED_DIM == 2381
     names = names_from_groups()
     assert len(names) == EXPECTED_DIM == len(set(names)), "feature names must be unique"
-    assert names[0] == "ByteHistogram[0]"
-    assert names[-1] == "DataDirectories[29]"
+    # Names must match ember's own component names exactly -- EmberFeatures.names()
+    # cross-checks against the live extractor and refuses to build a schema if they drift.
+    assert names[0] == "histogram[0]"
+    assert names[-1] == "datadirectories[29]"
 
     from ml.ember.features import schema_without_ember
     schema = schema_without_ember("1.0")

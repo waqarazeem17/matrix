@@ -1,4 +1,28 @@
 {
-  "updated_utc": "",
-  "models": []
+  "updated_utc": "2026-07-27T11:10:21+00:00",
+  "models": [
+    {
+      "name": "EMBER-LightGBM",
+      "version": "1.0",
+      "kind": "pe_malware",
+      "artifact": "ml/ember/models/ember_lightgbm.txt",
+      "feature_schema": "ml/ember/models/feature_schema.json",
+      "dataset": "EMBER (ember2018)",
+      "trained_utc": "2026-07-27T11:09:58+00:00",
+      "train_samples": 270000,
+      "metrics": {
+        "roc_auc": 0.99503,
+        "pr_auc": 0.99565,
+        "accuracy": 0.96799,
+        "precision": 0.98957,
+        "recall": 0.94595,
+        "f1": 0.96727,
+        "operating_threshold": 0.8272,
+        "test_rows": 200000,
+        "evaluated_utc": "2026-07-27T11:09:58+00:00"
+      },
+      "status": "active",
+      "notes": "imported; trained externally. ember extractor"
+    }
+  ]
 }

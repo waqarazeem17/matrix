@@ -11,10 +11,14 @@ tqdm>=4.66
 
 # --- EMBER / PE malware classification (phase 2) ---
 lightgbm>=4.3
-# lief parses the PE. EMBER's extractor is version-sensitive; if `pip install ember`
-# fails, see ml/README.md -- training can still proceed from EMBER's pre-vectorised
-# .dat files, only local PE inference needs lief.
-lief>=0.14,<0.16
+# lief parses the PE for local inference (training never touches it -- EMBER ships
+# pre-extracted features). PINNED, and the pin is load-bearing:
+#   * 0.14+ removed lief.bad_format, which ember's parser catches -> AttributeError
+#   * 0.13.x already dropped it too
+#   * 0.12.3 is the newest release ember works against unmodified
+# It is also closer to the 0.9.0 the EMBER features were computed with, which reduces
+# (does not eliminate) the parser-version skew between training data and local scans.
+lief==0.12.3
 # Not on PyPI under this name; install from source:
 #   pip install git+https://github.com/elastic/ember.git
 # Left commented so a failure here does not abort the whole install.
