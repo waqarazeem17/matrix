@@ -85,6 +85,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._export(store.query(**{**self._filters(qs), "limit": 50000}))
         if url.path == "/api/settings":
             return self._json(self._settings())
+        if url.path == "/api/ml/status":
+            return self._json(self._ml_status())
+        if url.path == "/api/ml/predictions":
+            return self._json(store.ml_recent(
+                limit=self._filters(qs)["limit"],
+                model_name=(qs.get("model") or [None])[0]))
         self.send_error(404)
 
     def do_POST(self):
@@ -97,7 +103,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"paused": store.paused})
         if url.path == "/api/settings":
             return self._save_settings(self._body())
+        if url.path == "/api/ml/reload":
+            # Called after a training run so Matrix picks up new artifacts without restart.
+            ml = self.ctx.get("ml")
+            if ml:
+                ml.reload()
+            return self._json(self._ml_status())
         self.send_error(404)
+
+    def _ml_status(self) -> dict:
+        ml = self.ctx.get("ml")
+        if ml is None:
+            return {"enabled": False, "models": [], "any_available": False,
+                    "registry_error": "ML bridge not initialised", "counts": {}}
+        try:
+            return ml.status()
+        except Exception as exc:  # the AI layer must never take the dashboard down
+            return {"enabled": False, "models": [], "any_available": False,
+                    "registry_error": f"{type(exc).__name__}: {exc}", "counts": {}}
 
     def _body(self) -> dict:
         try:

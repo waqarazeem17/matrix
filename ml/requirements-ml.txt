@@ -1,0 +1,28 @@
+# Matrix ML training environment. Installed into .venv-ml ONLY.
+# The Matrix monitor itself must never need any of these -- see requirements.txt.
+#
+# NO DOCKER. Everything here runs in a plain virtualenv on the host.
+
+numpy>=1.26,<2.2
+pandas>=2.1
+scikit-learn>=1.4
+joblib>=1.3
+tqdm>=4.66
+
+# --- EMBER / PE malware classification (phase 2) ---
+lightgbm>=4.3
+# lief parses the PE. EMBER's extractor is version-sensitive; if `pip install ember`
+# fails, see ml/README.md -- training can still proceed from EMBER's pre-vectorised
+# .dat files, only local PE inference needs lief.
+lief>=0.14,<0.16
+# Not on PyPI under this name; install from source:
+#   pip install git+https://github.com/elastic/ember.git
+# Left commented so a failure here does not abort the whole install.
+# ember @ git+https://github.com/elastic/ember.git
+
+# --- Sequence model (phase 4) ---
+# On Windows the default PyPI wheel is CPU-only, which is what we want: no GPU required.
+torch>=2.2
+
+# --- Evaluation reports (phase 8) ---
+matplotlib>=3.8

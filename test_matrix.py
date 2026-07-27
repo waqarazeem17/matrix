@@ -7,6 +7,7 @@ the notification gate.
 from __future__ import annotations
 
 import csv
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -228,6 +229,156 @@ def test_volume_spike(tmp: Path) -> None:
     print("ok  volume baselining")
 
 
+def test_ml_prediction_cache(tmp: Path) -> None:
+    store = new_store(tmp)
+    assert store.ml_cached("abc123", "EMBER-LightGBM", "1.0") is None
+
+    store.ml_save(target="file", target_key="abc123", model_name="EMBER-LightGBM",
+                  model_version="1.0", score=0.93, classification="likely_malicious",
+                  reasons={"top_features": ["imports", "entropy"]}, latency_ms=12.5)
+    hit = store.ml_cached("abc123", "EMBER-LightGBM", "1.0")
+    assert hit and hit["score"] == 0.93 and hit["classification"] == "likely_malicious"
+    assert "entropy" in hit["reasons"], "reasons must survive as JSON"
+
+    # re-analysing the same file with the same model must update, not duplicate
+    store.ml_save(target="file", target_key="abc123", model_name="EMBER-LightGBM",
+                  model_version="1.0", score=0.95, classification="likely_malicious")
+    assert len(store.ml_recent()) == 1
+    assert store.ml_cached("abc123", "EMBER-LightGBM", "1.0")["score"] == 0.95
+
+    # a new model version is a cache miss by construction
+    assert store.ml_cached("abc123", "EMBER-LightGBM", "2.0") is None
+    store.ml_save(target="file", target_key="abc123", model_name="EMBER-LightGBM",
+                  model_version="2.0", score=0.11, classification="benign")
+    assert len(store.ml_recent()) == 2
+
+    store.ml_save(target="window", target_key="2026-07-27T14:05", model_name="IsolationForest",
+                  model_version="1.0", score=0.94, classification="anomalous")
+    counts = store.ml_counts()
+    assert counts["files_analyzed"] == 1, "distinct files, not distinct predictions"
+    assert counts["malicious"] == 1
+    assert counts["anomalies"] == 1
+    assert counts["by_model"]["IsolationForest"] == 1
+    assert len(store.ml_recent(model_name="IsolationForest")) == 1
+    store.close()
+    print("ok  ml prediction cache")
+
+
+def test_feature_schema(tmp: Path) -> None:
+    from ml.common import FeatureSchema, FeatureSchemaMismatch, align, check
+
+    schema = FeatureSchema(name="test", version="1.0",
+                           features=["hour_sin", "hour_cos", "path_depth"])
+    assert schema.dim == 3
+    path = schema.save(tmp / "feature_schema.json")
+    loaded = FeatureSchema.load(path)
+    assert loaded.features == schema.features
+    assert loaded.fingerprint == schema.fingerprint
+
+    # order is part of the identity -- a permutation is a different schema
+    permuted = FeatureSchema(name="test", version="1.0",
+                             features=["hour_cos", "hour_sin", "path_depth"])
+    assert permuted.fingerprint != schema.fingerprint
+
+    check(schema, dim=3, fingerprint=schema.fingerprint)  # must not raise
+    for bad in (dict(dim=4), dict(fingerprint="deadbeef"),
+                dict(names=["hour_cos", "hour_sin", "path_depth"]),
+                dict(names=["hour_sin", "hour_cos"])):
+        try:
+            check(schema, **bad)
+        except FeatureSchemaMismatch:
+            pass
+        else:
+            raise AssertionError(f"check() should have rejected {bad}")
+
+    assert align({"path_depth": 3, "hour_sin": 0.5, "hour_cos": 0.1}, schema) == [0.5, 0.1, 3], \
+        "align must order by schema, not by dict insertion order"
+    try:
+        align({"hour_sin": 0.5}, schema)
+    except FeatureSchemaMismatch:
+        pass
+    else:
+        raise AssertionError("missing features must be rejected by default")
+    assert align({"hour_sin": 0.5}, schema, fill=0.0) == [0.5, 0.0, 0.0]
+
+    # a hand-edited feature list must not load silently
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["features"].append("sneaky_extra")
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    try:
+        FeatureSchema.load(path)
+    except FeatureSchemaMismatch:
+        pass
+    else:
+        raise AssertionError("edited feature list must fail the fingerprint check")
+    print("ok  feature schema + validation")
+
+
+def test_model_registry(tmp: Path) -> None:
+    from ml.common import ModelInfo, Registry
+
+    tmp.mkdir(parents=True, exist_ok=True)
+    reg = Registry(tmp / "registry.json")
+    assert reg.summary() == []
+
+    reg.register(ModelInfo(name="EMBER-LightGBM", version="1.0", kind="pe_malware",
+                           artifact="ml/ember/models/does_not_exist.txt",
+                           dataset="EMBER-2018", trained_utc="2026-07-27T10:00:00+00:00",
+                           train_samples=800000, status="active"))
+    info = Registry(tmp / "registry.json").get("EMBER-LightGBM")
+    assert info and info.train_samples == 800000, "registry must round-trip through disk"
+
+    usable, reason = info.available(tmp)
+    assert not usable and "missing" in reason, "a registered but absent artifact is not usable"
+
+    artifact = tmp / "ml" / "ember" / "models" / "does_not_exist.txt"
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text("model", encoding="utf-8")
+    assert info.available(tmp)[0]
+
+    # metrics only arrive through update_metrics, and start empty
+    assert reg.summary()[0]["evaluated"] is False
+    reg.update_metrics("EMBER-LightGBM", {"roc_auc": 0.9931, "f1": 0.9712})
+    row = Registry(tmp / "registry.json").summary()[0]
+    assert row["evaluated"] is True and row["metrics"]["roc_auc"] == 0.9931
+
+    reg.set_status("EMBER-LightGBM", "disabled")
+    assert not Registry(tmp / "registry.json").get("EMBER-LightGBM").available(tmp)[0]
+    try:
+        reg.set_status("EMBER-LightGBM", "banana")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown status must be rejected")
+
+    # a corrupt registry means "no models", never a crash
+    (tmp / "registry.json").write_text("{not json", encoding="utf-8")
+    assert Registry(tmp / "registry.json").summary() == []
+    print("ok  model registry")
+
+
+def test_ml_bridge_degrades(tmp: Path) -> None:
+    from matrix.ml_bridge import MLBridge
+
+    store = new_store(tmp)
+    bridge = MLBridge({"ml_enabled": True, "ml_shadow_mode": True}, store)
+    status = bridge.status()
+    assert {m["name"] for m in status["models"]} >= {"EMBER-LightGBM", "IsolationForest",
+                                                     "DeepLog"}
+    assert all(not m["available"] for m in status["models"]), \
+        "nothing is trained yet, so nothing may report as available"
+    assert all(m["metrics"] == {} for m in status["models"]), "no metrics may be invented"
+    assert status["any_available"] is False
+    assert status["counts"]["predictions"] == 0
+
+    off = MLBridge({"ml_enabled": False}, store)
+    assert off.status()["enabled"] is False
+    assert off.model_state("EMBER-LightGBM") == (False, "AI disabled in settings")
+    assert off.predict_file("x.exe") is None, "prediction must be a no-op, not an error"
+    store.close()
+    print("ok  ml bridge degrades gracefully")
+
+
 def test_notifier_gate() -> None:
     cfg = {"toast_min_severity": "medium", "toast_max_per_min": 2, "mute": []}
     n = notify.Notifier(cfg)
@@ -353,6 +504,10 @@ if __name__ == "__main__":
         test_config_save(tmp / "d")
         test_novelty(tmp / "e")
         test_volume_spike(tmp / "f")
+        test_ml_prediction_cache(tmp / "g")
+        test_feature_schema(tmp / "h")
+        test_model_registry(tmp / "i")
+        test_ml_bridge_degrades(tmp / "j")
     test_notifier_gate()
     test_settings_validation()
     test_sensitivity()

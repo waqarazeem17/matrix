@@ -61,6 +61,16 @@ DEFAULTS: dict = {
     "spike_sigma": 4.0,         # deviations above the hour-of-day mean to flag
     "spike_min_events": 30,     # absolute floor, so 3-vs-0 is not "a spike"
     "spike_min_hours": 5,       # days of that hour observed before flagging it
+
+    # --- AI layer (matrix/ml_bridge.py, models trained under ml/) ---
+    # Every one of these degrades to "off" if the artifacts or dependencies are absent;
+    # Matrix never requires the ML venv to run.
+    "ml_enabled": True,
+    # Shadow mode: models record and display predictions but do not change event severity.
+    # Leave this on until you have compared the model against the deterministic rules.
+    "ml_shadow_mode": True,
+    "ml_scan_pe": True,         # statically analyse new PE files (never executed)
+    "ml_max_file_mb": 64,       # skip PE files larger than this
 }
 
 
@@ -112,6 +122,10 @@ EDITABLE = {
     "analysis": lambda v: bool(v),
     "spike_sigma": lambda v: max(1.0, min(10.0, float(v))),
     "novelty_min_dests": lambda v: max(0, min(1000, int(v))),
+    "ml_enabled": lambda v: bool(v),
+    "ml_shadow_mode": lambda v: bool(v),
+    "ml_scan_pe": lambda v: bool(v),
+    "ml_max_file_mb": lambda v: max(1, min(512, int(v))),
 }
 
 

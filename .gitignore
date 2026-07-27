@@ -1,0 +1,24 @@
+# Virtual environments -- the ML one in particular is multi-GB with torch
+.venv/
+.venv-ml/
+__pycache__/
+*.py[cod]
+
+# Datasets and model artifacts. EMBER alone is ~10 GB; never commit these.
+ml/data/
+ml/*/models/
+ml/reports/
+*.joblib
+*.onnx
+*.pt
+*.dat
+
+# The registry IS committed: it is small, and it records what was trained and scored.
+!ml/registry.json
+
+# Local Matrix data (normally under %LOCALAPPDATA%, but MATRIX_HOME can point here)
+matrix.db
+matrix.db-wal
+matrix.db-shm
+history/
+config.toml

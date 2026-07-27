@@ -11,7 +11,8 @@ import threading
 import time
 import webbrowser
 
-from . import analyze, config, notify, rules, server, supervisor, store as store_mod
+from . import (analyze, config, ml_bridge, notify, rules, server, supervisor,
+               store as store_mod)
 
 
 def main(argv=None) -> int:
@@ -36,13 +37,17 @@ def main(argv=None) -> int:
     store.subscribe(analyzer.on_event)
     analyzer.start()
 
+    # Discovery only -- no model is loaded until something actually needs a prediction,
+    # and a missing ml/ directory or missing artifacts are both non-events.
+    ml = ml_bridge.MLBridge(cfg, store)
+
     sup = supervisor.Supervisor(store, cfg)
     running = sup.apply(cfg["collectors"])
 
     threading.Thread(target=_retention_loop, args=(store, cfg), daemon=True,
                      name="retention").start()
 
-    httpd = server.serve(store, cfg, {"supervisor": sup, "analyzer": analyzer})
+    httpd = server.serve(store, cfg, {"supervisor": sup, "analyzer": analyzer, "ml": ml})
     url = f"http://127.0.0.1:{cfg['port']}/"
     store.add_event("system", "start", detail={
         "url": url, "watch_dirs": cfg["watch_dirs"],
@@ -50,6 +55,8 @@ def main(argv=None) -> int:
     })
     print(f"Matrix running -> {url}")
     print(f"  collectors: {' '.join(running)}")
+    ml_models = [m["name"] for m in ml.status()["models"] if m["available"]]
+    print(f"  ai models:  {' '.join(ml_models) if ml_models else 'none trained yet'}")
     if not sup.sysmon_state["enabled"] and "sysmon" in cfg["collectors"]:
         print(f"  sysmon mode off: {sup.sysmon_state['reason']}")
     if args.open:

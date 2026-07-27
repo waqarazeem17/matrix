@@ -51,6 +51,28 @@ CREATE TABLE IF NOT EXISTS snapshots (
   last_seen  TEXT,
   PRIMARY KEY (kind, key)
 );
+
+-- Model output. One table for every model rather than ml_predictions + ml_anomalies:
+-- the columns are identical and `target` distinguishes them, which keeps the dashboard,
+-- the cache and the risk engine on one code path.
+-- The unique index IS the prediction cache: (target_key, model, version).
+CREATE TABLE IF NOT EXISTS ml_predictions (
+  id             INTEGER PRIMARY KEY,
+  ts_utc         TEXT NOT NULL,
+  event_id       INTEGER,          -- events.id when a prediction is about one event
+  target         TEXT NOT NULL,    -- 'file' | 'window' | 'sequence'
+  target_key     TEXT NOT NULL,    -- sha256 for files, window/sequence key otherwise
+  model_name     TEXT NOT NULL,
+  model_version  TEXT NOT NULL,
+  score          REAL,             -- probability or anomaly score, model-defined
+  classification TEXT,             -- 'benign' | 'likely_malicious' | 'anomalous' | ...
+  reasons        TEXT,             -- JSON: the evidence the explainer renders
+  latency_ms     REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ml_pred
+  ON ml_predictions(target_key, model_name, model_version);
+CREATE INDEX IF NOT EXISTS ix_ml_pred_ts    ON ml_predictions(ts_utc DESC);
+CREATE INDEX IF NOT EXISTS ix_ml_pred_model ON ml_predictions(model_name);
 """
 
 
@@ -283,6 +305,72 @@ class Store:
     def first_event_ts(self) -> str | None:
         with self._lock:
             return self._db.execute("SELECT MIN(ts_utc) t FROM events").fetchone()["t"]
+
+    # ---------- ML predictions ----------
+
+    def ml_cached(self, target_key: str, model_name: str, model_version: str) -> dict | None:
+        """The prediction cache. Re-analysing the same executable with the same model
+        version is pure waste; a new model version is a cache miss by construction."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM ml_predictions WHERE target_key=? AND model_name=? "
+                "AND model_version=?", (target_key, model_name, model_version)).fetchone()
+        return dict(row) if row else None
+
+    def ml_save(self, *, target: str, target_key: str, model_name: str, model_version: str,
+                score=None, classification=None, reasons=None, event_id=None,
+                latency_ms=None) -> dict:
+        row = dict(ts_utc=now_iso(), event_id=event_id, target=target, target_key=target_key,
+                   model_name=model_name, model_version=model_version, score=score,
+                   classification=classification, latency_ms=latency_ms,
+                   reasons=json.dumps(reasons, default=str)
+                   if isinstance(reasons, (dict, list)) else reasons)
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO ml_predictions "
+                "(ts_utc,event_id,target,target_key,model_name,model_version,score,"
+                " classification,reasons,latency_ms) VALUES (?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(target_key,model_name,model_version) DO UPDATE SET "
+                " ts_utc=excluded.ts_utc, score=excluded.score, "
+                " classification=excluded.classification, reasons=excluded.reasons, "
+                " latency_ms=excluded.latency_ms",
+                [row[k] for k in ("ts_utc", "event_id", "target", "target_key", "model_name",
+                                  "model_version", "score", "classification", "reasons",
+                                  "latency_ms")])
+            self._db.commit()
+            row["id"] = cur.lastrowid
+        return row
+
+    def ml_recent(self, limit: int = 100, model_name: str | None = None) -> list[dict]:
+        sql = "SELECT * FROM ml_predictions"
+        args: list = []
+        if model_name:
+            sql += " WHERE model_name=?"
+            args.append(model_name)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(min(int(limit), 2000))
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql, args)]
+
+    def ml_counts(self) -> dict:
+        """Headline numbers for the AI overview cards. All derived, none stored."""
+        with self._lock:
+            def scalar(sql, *a):
+                return self._db.execute(sql, a).fetchone()[0]
+
+            return {
+                "predictions": scalar("SELECT COUNT(*) FROM ml_predictions"),
+                "files_analyzed": scalar(
+                    "SELECT COUNT(DISTINCT target_key) FROM ml_predictions WHERE target='file'"),
+                "malicious": scalar(
+                    "SELECT COUNT(*) FROM ml_predictions WHERE target='file' "
+                    "AND classification IN ('likely_malicious','malicious')"),
+                "anomalies": scalar(
+                    "SELECT COUNT(*) FROM ml_predictions WHERE target IN ('window','sequence') "
+                    "AND classification='anomalous'"),
+                "by_model": {r["model_name"]: r["c"] for r in self._db.execute(
+                    "SELECT model_name, COUNT(*) c FROM ml_predictions GROUP BY model_name")},
+            }
 
     def prune(self, days: int) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
