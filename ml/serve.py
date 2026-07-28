@@ -39,6 +39,9 @@ def _get(name: str):
         elif name == "window":
             from .anomaly.inference import AnomalyScorer
             _LOADED[name] = AnomalyScorer()
+        elif name == "sequence":
+            from .sequence.inference import SequenceScorer
+            _LOADED[name] = SequenceScorer()
         else:
             _FAILED[name] = f"unknown task {name!r}"
             return None
@@ -82,6 +85,9 @@ def handle(request: dict) -> dict:
     elif task == "window":
         result = model.score_vector(request.get("vector") or [])
         result["key"] = request.get("key")
+    elif task == "sequence":
+        result = model.score(request.get("tokens") or [], request.get("actual"))
+        result["key"] = request.get("key")
     else:
         return {"error": f"unknown task {task!r}"}
     result.setdefault("latency_ms", round((time.perf_counter() - started) * 1000, 2))
@@ -91,8 +97,8 @@ def handle(request: dict) -> dict:
 def main() -> int:
     # Announce readiness before loading anything: Matrix waits for this line, and it must
     # not be delayed by a multi-second model load or blocked by a model that is missing.
-    print(json.dumps({"ready": True, "server": "ml.serve", "tasks": ["pe", "window"]}),
-          flush=True)
+    print(json.dumps({"ready": True, "server": "ml.serve",
+                      "tasks": ["pe", "window", "sequence"]}), flush=True)
 
     for line in sys.stdin:
         line = line.strip()

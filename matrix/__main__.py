@@ -11,8 +11,8 @@ import threading
 import time
 import webbrowser
 
-from . import (analyze, config, ml_bridge, mlworker, notify, pescan, rules, server,
-               supervisor, store as store_mod)
+from . import (analyze, config, incidents, ml_bridge, mlworker, notify, pescan, rules,
+               server, supervisor, store as store_mod)
 
 
 def main(argv=None) -> int:
@@ -49,13 +49,29 @@ def main(argv=None) -> int:
     ml.attach_scanner(scanner)
     ml.attach_worker(worker)
 
+    # Grouping runs on the insert path: it is a set lookup plus, when an incident
+    # changes, one re-fusion. Cheap, and it means the dashboard is never stale.
+    incident_engine = incidents.IncidentEngine(store, cfg)
+    store.subscribe(incident_engine.on_event)
+
+    # Stdlib-only and read-only: it queries the same store the dashboard does. No model is
+    # required -- the default provider is a template renderer over retrieved facts.
+    try:
+        from ml.assistant import Assistant
+        assistant = Assistant(store, cfg, ml=ml)
+    except Exception as exc:
+        assistant = None
+        print(f"  assistant unavailable: {exc}")
+
     sup = supervisor.Supervisor(store, cfg, scanner=scanner)
     running = sup.apply(cfg["collectors"])
 
     threading.Thread(target=_retention_loop, args=(store, cfg), daemon=True,
                      name="retention").start()
 
-    httpd = server.serve(store, cfg, {"supervisor": sup, "analyzer": analyzer, "ml": ml})
+    httpd = server.serve(store, cfg, {"supervisor": sup, "analyzer": analyzer, "ml": ml,
+                                       "incidents": incident_engine,
+                                       "assistant": assistant})
     url = f"http://127.0.0.1:{cfg['port']}/"
     store.add_event("system", "start", detail={
         "url": url, "watch_dirs": cfg["watch_dirs"],

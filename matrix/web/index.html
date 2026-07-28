@@ -73,6 +73,115 @@
   </section>
 </div>
 
+<div id="incidents-view" hidden>
+  <section class="panel">
+    <div class="toolbar">
+      <h2 style="margin:0">security incidents</h2>
+      <span class="hint" id="inc-summary"></span>
+      <button class="btn" id="inc-refresh">REFRESH</button>
+    </div>
+    <p class="hint">Related events grouped into one thing to look at. Raw events are never
+      hidden — every incident points at the originals, listed in its chain.</p>
+  </section>
+  <section class="split">
+    <div class="panel" style="max-width:380px"><h2>open &amp; recent</h2>
+      <div id="inc-list"></div></div>
+    <div id="inc-detail"></div>
+  </section>
+</div>
+
+<div id="assistant-view" hidden>
+  <section class="panel">
+    <h2>ask matrix about your own data</h2>
+    <div class="toolbar">
+      <input id="asst-q" placeholder="e.g. what happened on my PC in the last hour?"
+             autocomplete="off">
+      <button class="btn" id="asst-ask">ASK</button>
+    </div>
+    <p class="hint" id="asst-provider"></p>
+    <div id="asst-suggest" class="suggest"></div>
+  </section>
+
+  <section class="panel" id="asst-answer-panel" hidden>
+    <h2>answer</h2>
+    <pre id="asst-answer" class="answer"></pre>
+    <p class="hint" id="asst-meta"></p>
+  </section>
+
+  <section class="panel" id="asst-evidence-panel" hidden>
+    <h2>evidence · the rows this answer was built from</h2>
+    <p class="hint">Retrieval runs before any wording happens, so you can check the answer
+      against the actual events here. Nothing in the answer comes from anywhere else.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>time</th><th>event</th><th>sev</th><th>process</th>
+          <th>file / url</th><th>destination</th></tr></thead>
+        <tbody id="asst-rows"></tbody>
+      </table>
+    </div>
+    <details style="margin-top:10px">
+      <summary class="hint">retrieved facts (raw)</summary>
+      <pre id="asst-facts" class="answer"></pre>
+    </details>
+  </section>
+</div>
+
+<div id="ai-view" hidden>
+  <section class="cards">
+    <div class="card"><div class="num" id="ai-state">—</div>
+      <div class="lbl">ai status</div>
+      <div class="hint" id="ai-state-note"></div></div>
+    <div class="card"><div class="num" id="ai-files">0</div>
+      <div class="lbl">files analyzed</div></div>
+    <div class="card bad"><div class="num" id="ai-malicious">0</div>
+      <div class="lbl">malicious</div></div>
+    <div class="card warn"><div class="num" id="ai-anomalies">0</div>
+      <div class="lbl">anomalous windows</div></div>
+    <div class="card bad"><div class="num" id="ai-incidents">0</div>
+      <div class="lbl">high-risk incidents</div></div>
+  </section>
+
+  <section class="panel">
+    <div class="toolbar">
+      <h2 style="margin:0">model status</h2>
+      <button class="btn" id="ai-refresh">REFRESH</button>
+    </div>
+    <p class="hint">Metrics come only from an <code>evaluate</code> run. A model that has
+      not been evaluated shows no numbers — there is no code path that can display a score
+      no evaluation produced.</p>
+    <div id="ai-models" class="models"></div>
+  </section>
+
+  <section class="split">
+    <div class="panel">
+      <h2>activity · last 24h</h2>
+      <div class="bars" id="ai-bars"></div>
+    </div>
+    <div class="panel">
+      <h2>incident risk levels</h2>
+      <div id="ai-bands"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>inference worker</h2>
+    <div id="ai-worker"></div>
+  </section>
+
+  <section class="panel">
+    <h2>recent ai findings</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th>time</th><th>target</th><th>model</th><th>score</th><th>verdict</th>
+          <th>reason</th>
+        </tr></thead>
+        <tbody id="ai-findings"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
 <div id="settings-view" hidden>
   <section class="panel">
     <h2>startup</h2>

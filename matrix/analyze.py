@@ -27,7 +27,8 @@ EWMA_ALPHA = 0.3
 # in a quiet hour reads as an infinite-sigma anomaly.
 STD_FLOOR = 3.0
 MAX_CATCHUP_HOURS = 48    # after downtime, don't grind through months of history
-MAX_WINDOW_CATCHUP = 60   # 5-minute windows per poll: 5 hours of catch-up, then wait
+MAX_WINDOW_CATCHUP = 60     # 5-minute windows per poll: 5 hours of catch-up
+MAX_SEQUENCE_CATCHUP = 500  # events scored per poll, so a backlog cannot stall us
 
 # Sources whose volume is either self-referential or not behavioural.
 SKIP_SOURCES = {"analysis", "system"}
@@ -53,7 +54,9 @@ class Analyzer(Poller):
         self._warm = False
         self.worker = worker            # shared MLWorker, or None when the AI layer is off
         self._window_error = ""
+        self._sequence_error = ""
         self.windows_scored = 0
+        self.sequences_scored = 0
 
     @property
     def enabled(self) -> bool:
@@ -112,6 +115,7 @@ class Analyzer(Poller):
         if not self.enabled:
             return
         self.windows_scored += self.score_windows()
+        self.sequences_scored += self.score_sequence()
         current = _hour_key(datetime.now(timezone.utc))
         last = self.store.get_meta("analysis_hour")
         if not last:
@@ -238,6 +242,77 @@ class Analyzer(Poller):
                     "note": ("recorded only -- shadow mode" if shadow
                              else "unusual for this machine"),
                     "sources": sorted({e["source"] for e in events})})
+
+    # ---------- 4. sequence surprisal (DeepLog) ----------
+
+    def score_sequence(self) -> int:
+        """Score the most recent events as a next-event prediction problem.
+
+        Matrix tokenises here with ml.sequence.sequences (stdlib-only) and sends token ids
+        to the worker, so the sequence the model scores is built by the same code that
+        built its training set.
+        """
+        if not self.enabled or self.worker is None:
+            return 0
+        try:
+            from ml.sequence.sequences import WINDOW, encode
+        except Exception as exc:
+            self._sequence_error = f"{type(exc).__name__}: {exc}"
+            return 0
+
+        last_id = int(self.store.get_meta("sequence_event_id", 0) or 0)
+        events = self.store.events_after(last_id, limit=MAX_SEQUENCE_CATCHUP)
+        if not events:
+            return 0
+        # Context comes from before the new events, so the first new event is scored
+        # against real history rather than against padding.
+        context_rows = self.store.events_before(events[0]["id"], limit=WINDOW)
+        tokens = encode(context_rows + events)
+        if len(tokens) <= WINDOW:
+            self.store.set_meta("sequence_event_id", events[-1]["id"])
+            return 0
+
+        scored = 0
+        offset = len(encode(context_rows))
+        for i in range(max(offset, WINDOW), len(tokens)):
+            result = self.worker.request(
+                {"task": "sequence", "tokens": tokens[i - WINDOW:i], "actual": tokens[i]},
+                timeout=60.0)
+            if result is None or result.get("error"):
+                self._sequence_error = (result or {}).get("error", self.worker.error)
+                break
+            scored += 1
+            if result.get("anomalous"):
+                self._record_sequence(result, events, i - offset)
+        self.store.set_meta("sequence_event_id", events[-1]["id"])
+        return scored
+
+    def _record_sequence(self, result: dict, events: list, index: int) -> None:
+        event = events[index] if 0 <= index < len(events) else events[-1]
+        key = f"seq:{event['id']}"
+        self.store.ml_save(
+            target="sequence", target_key=key, model_name="DeepLog",
+            model_version=str(result.get("model_version", "1.0")),
+            score=result.get("surprisal"), classification=result.get("classification"),
+            event_id=event["id"], latency_ms=result.get("latency_ms"),
+            reasons={"observed": result.get("observed"),
+                     "expected": result.get("expected"),
+                     "threshold": result.get("threshold"),
+                     "in_top_k": result.get("in_top_k"),
+                     "thin_history": result.get("thin_history")})
+        shadow = bool(self.cfg.get("ml_shadow_mode", True)) or result.get("thin_history")
+        self.store.add_event(
+            "ml", "anomalous_sequence",
+            severity="low" if shadow else "medium", confidence="inferred",
+            pid=event.get("pid"), process_name=event.get("process_name"),
+            path=event.get("path"),
+            detail={"observed": result.get("observed"),
+                    "expected": result.get("expected"),
+                    "surprisal": result.get("surprisal"),
+                    "threshold": result.get("threshold"),
+                    "shadow_mode": shadow,
+                    "note": ("recorded only -- shadow mode" if shadow
+                             else "unexpected ordering of events")})
 
     def _baseline(self, key: str) -> dict:
         raw = self.store.get_state("baseline", key)

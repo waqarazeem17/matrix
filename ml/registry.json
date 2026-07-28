@@ -1,5 +1,5 @@
 {
-  "updated_utc": "2026-07-27T14:42:16+00:00",
+  "updated_utc": "2026-07-27T20:41:48+00:00",
   "models": [
     {
       "name": "EMBER-LightGBM",
@@ -41,6 +41,30 @@
         "train_windows": 1,
         "holdout_windows": 1,
         "evaluated_utc": "2026-07-27T14:42:16+00:00"
+      },
+      "status": "shadow",
+      "notes": "THIN HISTORY -- weak model"
+    },
+    {
+      "name": "DeepLog",
+      "version": "1.0",
+      "kind": "sequence",
+      "artifact": "ml/sequence/models/deeplog.pt",
+      "feature_schema": "ml/sequence/models/feature_schema.json",
+      "dataset": "matrix.db event sequences (window 10, vocab 30)",
+      "trained_utc": "2026-07-27T20:40:29+00:00",
+      "train_samples": 440,
+      "metrics": {
+        "evaluated_utc": "2026-07-27T20:41:47+00:00",
+        "train_pairs": 440,
+        "holdout_pairs": 111,
+        "top1_accuracy": 0.83784,
+        "top5_accuracy": 0.99099,
+        "majority_class_accuracy": 0.62162,
+        "lift_over_majority": 0.21622,
+        "mean_surprisal": 0.66191,
+        "surprisal_threshold": 7.57147,
+        "injected_detection_rate": 0.8
       },
       "status": "shadow",
       "notes": "THIN HISTORY -- weak model"

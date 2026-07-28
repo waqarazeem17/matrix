@@ -7,6 +7,7 @@ Matrix per line of code.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import winreg
 from pathlib import Path
@@ -35,6 +36,20 @@ STARTUP_DIRS = [
 ]
 
 SELF_NAME = "Matrix"  # our own Run entry; flagging ourselves every boot would be silly
+
+
+_PER_USER_SUFFIX = re.compile(r"_[0-9a-f]{4,8}$", re.IGNORECASE)
+
+
+def normalise_service(name: str) -> str:
+    """Collapse a per-user service instance to its base name.
+
+    `cbdhsvc_a19c9` and `cbdhsvc_113ec9` are the same service in two logon sessions. The
+    suffix is a session identifier, so treating it as part of the identity means every
+    logon looks like four new auto-start services appearing.
+    """
+    base = _PER_USER_SUFFIX.sub("", name)
+    return f"{base}_*" if base != name else name
 
 
 def _read_run_key(hive, subkey) -> dict[str, str]:
@@ -72,13 +87,18 @@ class PersistenceWatcher(Poller):
                     if entry.name.lower() != "desktop.ini":
                         current[f"StartupFolder\\{entry.name}"] = str(entry)
 
+        # Windows per-user service instances carry a session-unique hex suffix
+        # (cbdhsvc_a19c9, CDPUserSvc_113ec9). It changes on every logon, so without
+        # normalising it the snapshot diff reports the same four services as newly added
+        # forever -- at HIGH severity. Measured at ~8 false alerts per session.
         for svc in psutil.win_service_iter():
             try:
                 info = svc.as_dict()
             except (psutil.Error, OSError):
                 continue
             if info.get("start_type") in ("automatic", "auto"):
-                current[f"Service\\{info['name']}"] = info.get("binpath") or ""
+                current[f"Service\\{normalise_service(info['name'])}"] = \
+                    info.get("binpath") or ""
 
         for task, cmd in _scheduled_tasks().items():
             current[f"Task\\{task}"] = cmd

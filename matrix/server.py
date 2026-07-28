@@ -87,11 +87,51 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self._settings())
         if url.path == "/api/ml/status":
             return self._json(self._ml_status())
+        if url.path == "/api/assistant":
+            assistant = self.ctx.get("assistant")
+            return self._json(assistant.status() if assistant
+                              else {"enabled": False, "tools": [], "suggestions": []})
         if url.path == "/api/ml/predictions":
             return self._json(store.ml_recent(
                 limit=self._filters(qs)["limit"],
                 model_name=(qs.get("model") or [None])[0]))
+        if url.path == "/api/incidents":
+            filters = self._filters(qs)
+            rows = store.incidents(limit=filters["limit"] or 50,
+                                   min_score=self._int(qs, "min_score", 0))
+            return self._json({"incidents": [self._incident_row(r) for r in rows],
+                               "stats": store.incident_stats()})
+        if url.path.startswith("/api/incident/"):
+            try:
+                incident_id = int(url.path.rsplit("/", 1)[-1])
+            except ValueError:
+                return self.send_error(404)
+            incident = store.incident(incident_id)
+            if incident is None:
+                return self.send_error(404)
+            return self._json({**self._incident_row(incident),
+                               "events": store.incident_events(incident_id)})
         self.send_error(404)
+
+    @staticmethod
+    def _int(qs, key, default):
+        try:
+            return int((qs.get(key) or [default])[0])
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _incident_row(row: dict) -> dict:
+        """Expand the stored JSON so the dashboard does not have to double-parse."""
+        out = dict(row)
+        for field in ("risk_json", "explanation"):
+            raw = out.pop(field, None)
+            key = "risk" if field == "risk_json" else "explanation"
+            try:
+                out[key] = json.loads(raw) if raw else None
+            except ValueError:
+                out[key] = None
+        return out
 
     def do_POST(self):
         if not self._guard():
@@ -103,6 +143,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"paused": store.paused})
         if url.path == "/api/settings":
             return self._save_settings(self._body())
+        if url.path == "/api/assistant":
+            assistant = self.ctx.get("assistant")
+            if assistant is None:
+                return self._json({"answer": "assistant not initialised", "rows": []})
+            question = str(self._body().get("question", ""))[:500]
+            try:
+                return self._json(assistant.ask(question))
+            except Exception as exc:   # the assistant must never take the dashboard down
+                return self._json({"answer": f"assistant error: {type(exc).__name__}: {exc}",
+                                   "rows": [], "tool": None})
         if url.path == "/api/ml/reload":
             # Called after a training run so Matrix picks up new artifacts without restart.
             ml = self.ctx.get("ml")

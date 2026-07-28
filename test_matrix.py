@@ -586,6 +586,358 @@ def test_window_bucketing() -> None:
     print("ok  window bucketing")
 
 
+def test_sequence_tokens() -> None:
+    """The sequence tokeniser is stdlib-only, so it is fully testable here."""
+    from ml.sequence.sequences import (PAD, STOI, UNK, VOCAB, VOCAB_SIZE, WINDOW, decode,
+                                       encode, pad_left, schema, split_sessions, windows)
+
+    assert VOCAB[0] == PAD and VOCAB[1] == UNK
+    assert VOCAB[2:] == sorted(VOCAB[2:]), \
+        "vocabulary must be sorted so token ids are stable across machines and runs"
+    assert len(set(VOCAB)) == VOCAB_SIZE, "tokens must be unique"
+    assert "files/created" in STOI and "ml/pe_malware" in STOI
+    assert not any(t.startswith("system/") for t in VOCAB), \
+        "Matrix's own bookkeeping is not machine behaviour"
+
+    events = [{"source": "files", "kind": "created"},
+              {"source": "system", "kind": "start"},        # skipped
+              {"source": "network", "kind": "connect"},
+              {"source": "nope", "kind": "unknown"}]        # -> UNK
+    ids = encode(events)
+    assert len(ids) == 3, "system events must be dropped, not encoded"
+    assert decode(ids) == ["files/created", "network/connect", UNK]
+
+    pairs = list(windows([1, 2, 3, 4, 5], size=3))
+    assert pairs == [([1, 2, 3], 4), ([2, 3, 4], 5)]
+    assert list(windows([1, 2], size=3)) == [], "too short yields nothing"
+
+    assert pad_left([7, 8], 5) == [0, 0, 0, 7, 8]
+    assert pad_left([1, 2, 3, 4, 5, 6], 3) == [4, 5, 6], "long context is truncated left"
+
+    # A sequence must not straddle a period when Matrix was not running.
+    from datetime import datetime, timedelta, timezone
+    base = datetime(2026, 7, 25, 10, 0, tzinfo=timezone.utc)
+    spaced = [{"ts_utc": (base + timedelta(minutes=m)).isoformat(),
+               "source": "files", "kind": "created"} for m in (0, 1, 2, 90, 91)]
+    sessions = split_sessions(spaced, max_gap_seconds=900)
+    assert len(sessions) == 2 and len(sessions[0]) == 3 and len(sessions[1]) == 2
+
+    assert schema().dim == VOCAB_SIZE and WINDOW == 10
+    print(f"ok  sequence tokens (vocab {VOCAB_SIZE})")
+
+
+def test_assistant_routing() -> None:
+    from ml.assistant.tools import TOOLS, extract_params, route
+
+    for question, expected in (
+        ("What happened on my PC in the last hour?", "recent_activity"),
+        ("Show me today's high-risk events", "high_risk"),
+        ("Which processes behaved unusually today?", "unusual_processes"),
+        ("Summarize the latest security incident", "latest_incident"),
+        ("What changed compared to yesterday?", "compare_days"),
+        ("What did I download today?", "downloads"),
+        ("Which AI models are active?", "model_status"),
+    ):
+        tool, confidence, _ = route(question)
+        assert tool == expected, f"{question!r} routed to {tool}, expected {expected}"
+        assert confidence > 0
+
+    # An explicit id beats any keyword.
+    assert route("why was event #42 flagged")[0] == "explain_event"
+    assert route("tell me about incident 7")[0] == "latest_incident"
+    assert extract_params("event #42")["event_id"] == 42
+    assert extract_params("incident #7")["incident_id"] == 7
+
+    # Time expressions become concrete windows.
+    assert extract_params("in the last 3 hours")["hours"] == 3.0
+    assert extract_params("over the last 2 days")["hours"] == 48.0
+    assert extract_params("this week")["hours"] == 168.0
+    assert extract_params("today")["hours"] == 24.0
+    assert "hours" not in extract_params("show me everything")
+
+    # Nonsense must not be routed anywhere. Guessing a security answer is worse than
+    # admitting the question was not understood.
+    for junk in ("", "   ", "purple monkey dishwasher", "asdfghjkl"):
+        tool, confidence, _ = route(junk)
+        assert tool is None or confidence < 0.12, f"{junk!r} -> {tool} @ {confidence}"
+
+    assert all(t["patterns"] and t["description"] and callable(t["fetch"])
+               for t in TOOLS.values())
+    print(f"ok  assistant routing ({len(TOOLS)} tools)")
+
+
+def test_assistant_is_grounded(tmp: Path) -> None:
+    from ml.assistant import Assistant
+    from ml.assistant.provider import NullProvider, build
+
+    store = new_store(tmp)
+    cfg = {"assistant": True, "assistant_provider": "none"}
+    bot = Assistant(store, cfg)
+
+    # Default provider uses no model at all and is always available.
+    assert isinstance(bot.provider, NullProvider)
+    status = bot.status()
+    assert status["uses_language_model"] is False
+    assert status["provider_available"] is True, "the default must never be unavailable"
+    assert len(status["tools"]) >= 8 and status["suggestions"]
+
+    # With an empty database it must say so, not invent activity.
+    answer = bot.ask("What happened on my PC in the last hour?")
+    assert answer["tool"] == "recent_activity"
+    assert answer["facts"]["total_events"] == 0
+    assert "nothing" in answer["answer"].lower()
+    assert answer["rows"] == [] and answer["rewritten_by_model"] is False
+
+    store.add_event("procs", "suspicious", process_name="updater.exe",
+                    path=r"C:\Temp\updater.exe",
+                    detail={"reasons": ["runs from a temp location"], "signature": "unsigned"})
+    store.add_event("analysis", "novel_destination", process_name="updater.exe",
+                    dest_host="mega.nz")
+    store.add_event("files", "created", path=r"C:\Users\me\notes.txt")
+
+    answer = bot.ask("Which processes behaved unusually today?")
+    assert answer["tool"] == "unusual_processes"
+    assert "updater.exe" in answer["answer"]
+    assert "mega.nz" in str(answer["facts"])
+    assert answer["row_count"] >= 2, "the evidence rows must accompany the answer"
+    # Every process named in the answer must exist in the retrieved facts.
+    for name in answer["facts"]["suspicious_processes"]:
+        assert name in answer["answer"]
+
+    answer = bot.ask("What happened in the last hour?")
+    assert answer["facts"]["total_events"] == 3
+    assert "3 events" in answer["answer"]
+
+    # An unmatched question must refuse and offer what it can do.
+    answer = bot.ask("what is the meaning of life")
+    assert answer["tool"] is None
+    assert "will not guess" in answer["answer"] or "could not match" in answer["answer"]
+    assert answer["tools"] and answer["suggestions"]
+
+    # Disabling it is immediate.
+    cfg["assistant"] = False
+    assert "turned off" in bot.ask("what happened").answer if False else \
+        "turned off" in bot.ask("what happened")["answer"]
+    cfg["assistant"] = True
+
+    # Providers: config chooses, and an unreachable one degrades rather than raising.
+    assert build({"assistant_provider": "nonsense"}).name == "none"
+    ollama = build({"assistant_provider": "ollama",
+                    "assistant_base_url": "http://127.0.0.1:1"})
+    usable, reason = ollama.available()
+    assert usable is False and "unreachable" in reason
+    assert ollama.complete({}, "draft") is None, "a dead provider returns None, not an error"
+
+    openai = build({"assistant_provider": "openai"})
+    import os
+    if not os.environ.get("MATRIX_LLM_API_KEY"):
+        ok, why = openai.available()
+        assert ok is False and "MATRIX_LLM_API_KEY" in why
+    store.close()
+    print("ok  assistant grounded in retrieved data")
+
+
+def test_risk_fusion() -> None:
+    from ml.risk.config import CRITICAL_FLOOR, MAX_SINGLE_WEIGHT, TOTAL_WEIGHT, band
+    from ml.risk.scorer import fuse
+
+    assert TOTAL_WEIGHT > 100, "weights are over-subscribed so corroboration matters"
+    assert MAX_SINGLE_WEIGHT < CRITICAL_FLOOR, \
+        "no single signal may be able to reach CRITICAL alone"
+    assert band(0) == "LOW" and band(24) == "LOW" and band(25) == "MEDIUM"
+    assert band(49) == "MEDIUM" and band(50) == "HIGH" and band(75) == "CRITICAL"
+
+    # Nothing at all -> zero, and every component reported absent WITH a reason.
+    empty = fuse({})
+    assert empty.score == 0 and empty.band == "LOW"
+    assert all(not c.present and c.detail for c in empty.components)
+
+    # A missing signal must never lower the score. This is the averaging bug.
+    malware_only = {"malware": {"probability": 0.99, "threshold": 0.827,
+                                "classification": "likely_malicious", "evaluated": True}}
+    with_rules = {**malware_only, "rules": {"high": 1, "medium": 0, "low": 0,
+                                            "kinds": ["ml/pe_malware"]}}
+    a, b = fuse(malware_only), fuse(with_rules)
+    assert b.score > a.score, "adding a corroborating signal must raise the score"
+
+    # One signal alone cannot reach CRITICAL however confident it is, and the score
+    # reports that only one signal fired so the explanation can say so.
+    assert a.capped and not b.capped, "solo-signal state must be reported"
+    certain = fuse({"malware": {"probability": 1.0, "threshold": 0.5, "evaluated": True}})
+    assert certain.band != "CRITICAL", \
+        "a single model at 100% confidence is still one opinion"
+    assert certain.score < CRITICAL_FLOOR
+
+    # Probability is rescaled around the model's own threshold, not read raw.
+    just_over = fuse({"malware": {"probability": 0.83, "threshold": 0.827,
+                                  "evaluated": True}})
+    way_over = fuse({"malware": {"probability": 0.999, "threshold": 0.827,
+                                 "evaluated": True}})
+    assert way_over.score > just_over.score
+    below = fuse({"malware": {"probability": 0.1, "threshold": 0.827, "evaluated": True}})
+    assert below.score < just_over.score
+
+    # An unevaluated model is discounted, not trusted at face value.
+    trusted = fuse({"malware": {"probability": 0.99, "threshold": 0.5, "evaluated": True}})
+    untrusted = fuse({"malware": {"probability": 0.99, "threshold": 0.5, "evaluated": False}})
+    assert untrusted.score < trusted.score
+
+    # A behaviour window scoring above its threshold contributes nothing.
+    normal = fuse({"behaviour": {"score": 0.1, "threshold": -0.05}})
+    assert normal.score == 0
+    anomalous = fuse({"behaviour": {"score": -0.30, "threshold": -0.05}})
+    assert anomalous.score > 0
+    thin = fuse({"behaviour": {"score": -0.30, "threshold": -0.05, "thin_history": True}})
+    assert thin.score < anomalous.score, "a thin-history model must be discounted"
+
+    # The full chain reaches CRITICAL, and every contribution stays visible.
+    full = fuse({
+        "malware": {"probability": 0.97, "threshold": 0.827, "evaluated": True,
+                    "classification": "likely_malicious"},
+        "rules": {"high": 2, "medium": 3, "low": 1, "kinds": ["persistence/added"]},
+        "behaviour": {"score": -0.25, "threshold": -0.05},
+        "process": {"process": "updater.exe", "reasons": ["runs from a temp location",
+                                                          "binary is unsigned"]},
+        "network": {"novel_dests": ["mega.nz"], "uncommon_ports": [4444],
+                    "possible_uploads": 1},
+    })
+    assert full.band == "CRITICAL" and full.score >= 75, full.score
+    assert not full.capped
+    points = {c.name: c.points for c in full.components}
+    assert points["malware"] > points["network"], "weights must order the contributions"
+    assert sum(points.values()) >= full.score
+    assert full.score <= 100, "score must never exceed 100"
+    print(f"ok  risk fusion (full chain -> {full.score}/100 {full.band})")
+
+
+def test_explainer_is_grounded() -> None:
+    from ml.explain.explainer import explain, render_text
+    from ml.risk.scorer import fuse
+
+    evidence = {
+        "malware": {"probability": 0.9312, "threshold": 0.827, "evaluated": True,
+                    "classification": "likely_malicious", "sha256": "a" * 64,
+                    "top_features": [{"feature": "header[11]", "contribution": 2.1,
+                                      "direction": "towards malicious"},
+                                     {"feature": "byteentropy[255]", "contribution": 1.4,
+                                      "direction": "towards malicious"}]},
+        "rules": {"high": 1, "medium": 2, "low": 0, "kinds": ["persistence/added"]},
+        "network": {"novel_dests": ["mega.nz"], "uncommon_ports": [], "possible_uploads": 1},
+    }
+    result = explain(fuse(evidence))
+    blob = " ".join(result["reasons"])
+
+    # Every claim must trace to the evidence given.
+    assert "93.1%" in blob, blob
+    assert "header[11]" in blob and "byteentropy[255]" in blob
+    assert "mega.nz" in blob
+    assert "inferred" in blob, "an upload correlation must be labelled as inferred"
+    assert "never executed" in blob and "never uploaded" in blob
+
+    # Absent components are listed as absent, not silently implied to be clean.
+    absent = {a["component"] for a in result["not_available"]}
+    assert "behaviour" in absent and "sequence" in absent
+    assert all(a["reason"] for a in result["not_available"])
+
+    # No invented content: nothing may mention a component that produced no evidence.
+    assert "sequence" not in blob.lower()
+
+    breakdown = {b["label"]: b["points"] for b in result["breakdown"]}
+    assert breakdown and all(v > 0 for v in breakdown.values())
+    assert result["band"] in ("MEDIUM", "HIGH", "CRITICAL")
+
+    text = render_text(result)
+    assert "Contributions:" in text and "Not available:" in text
+
+    # A thin-history model must say so rather than quietly counting.
+    thin = explain(fuse({"behaviour": {"score": -0.3, "threshold": -0.05,
+                                       "thin_history": True}}))
+    assert any("thin" in r.lower() or "discounted" in r.lower() for r in thin["reasons"])
+
+    # An empty score explains itself instead of returning nothing.
+    assert explain(fuse({}))["reasons"] == ["Nothing in this incident departed from normal."]
+    print("ok  explanations grounded in evidence")
+
+
+def test_incident_grouping(tmp: Path) -> None:
+    from matrix.incidents import IncidentEngine, link_keys
+
+    store = new_store(tmp)
+    engine = IncidentEngine(store, {"incidents": True})
+    store.subscribe(engine.on_event)
+
+    assert link_keys({"process_name": "PowerShell.EXE", "pid": 42}) == {
+        "proc:powershell.exe", "pid:42"}
+    assert "file:x.exe" in link_keys({"path": r"C:\Temp\X.exe"})
+    assert link_keys({"path": "HKCU\\Run\\evil"}) == set(), \
+        "a registry key is not a file link"
+
+    # Ordinary low-severity activity with nothing to attach to opens nothing.
+    store.add_event("files", "created", path=r"C:\Users\me\notes.txt")
+    assert store.incidents() == [], "routine activity must not create incidents"
+
+    # A seed event opens an incident...
+    store.add_event("procs", "suspicious", process_name="updater.exe",
+                    path=r"C:\Temp\updater.exe",
+                    detail={"reasons": ["runs from a temp location", "binary is unsigned"],
+                            "signature": "unsigned"})
+    incidents = store.incidents()
+    assert len(incidents) == 1, incidents
+    first = incidents[0]
+    assert first["event_count"] == 1 and first["risk_score"] > 0
+    assert first["risk_band"] in ("MEDIUM", "HIGH", "CRITICAL")
+
+    # ...and related events join it rather than starting their own.
+    store.add_event("ml", "pe_malware", path=r"C:\Temp\updater.exe",
+                    process_name="updater.exe",
+                    detail={"malware_probability": 0.96, "threshold": 0.827,
+                            "sha256": "b" * 64, "evaluated": True})
+    store.add_event("analysis", "novel_destination", process_name="updater.exe",
+                    dest_host="mega.nz")
+    store.add_event("persistence", "added", path="HKCU\\Run\\updater",
+                    process_name="updater.exe")
+    # Even a low-severity event joins when it shares a link key -- that is the chain.
+    store.add_event("network", "connect", process_name="updater.exe",
+                    dest_ip="203.0.113.9", dest_port=4444)
+
+    assert len(store.incidents()) == 1, "the whole chain must be ONE incident"
+    incident = store.incidents()[0]
+    assert incident["event_count"] == 5, incident["event_count"]
+    assert incident["risk_score"] > first["risk_score"], \
+        "more corroborating evidence must raise the score"
+    assert incident["risk_band"] in ("HIGH", "CRITICAL"), incident["risk_band"]
+
+    risk = json.loads(incident["risk_json"])
+    present = set(risk["present_components"])
+    assert {"malware", "rules", "network", "process"} <= present, present
+
+    explanation = json.loads(incident["explanation"])
+    blob = " ".join(explanation["reasons"])
+    assert "96" in blob and "mega.nz" in blob
+    assert explanation["context"]["events"] == 5
+    assert len(explanation["context"]["chain"]) == 5
+
+    # Raw events are never moved or hidden -- the incident only points at them.
+    assert len(store.query(limit=100)) >= 6
+    members = store.incident_events(incident["id"])
+    assert len(members) == 5 and all(m["id"] for m in members)
+
+    # An unrelated seed opens its own incident.
+    store.add_event("devices", "usb_added", path="E:\\")
+    assert len(store.incidents()) == 2
+
+    # Disabling it stops grouping immediately.
+    engine.cfg["incidents"] = False
+    store.add_event("files", "mass_delete", detail="400 files deleted")
+    assert len(store.incidents()) == 2, "the settings toggle applies live"
+
+    stats = store.incident_stats()
+    assert stats["total"] == 2 and stats["high_risk"] >= 1
+    store.close()
+    print(f"ok  incident grouping (chain of 5 -> {incident['risk_score']}/100 "
+          f"{incident['risk_band']})")
+
+
 def test_notifier_gate() -> None:
     cfg = {"toast_min_severity": "medium", "toast_max_per_min": 2, "mute": []}
     n = notify.Notifier(cfg)
@@ -740,6 +1092,12 @@ if __name__ == "__main__":
         test_model_registry(tmp / "i")
         test_ml_bridge_degrades(tmp / "j")
         test_pescan_without_venv(tmp / "k")
+        test_incident_grouping(tmp / "l")
+        test_assistant_is_grounded(tmp / "m")
+    test_sequence_tokens()
+    test_assistant_routing()
+    test_risk_fusion()
+    test_explainer_is_grounded()
     test_pe_detection()
     test_ember_feature_names()
     test_window_features()

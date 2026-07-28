@@ -73,6 +73,31 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ml_pred
   ON ml_predictions(target_key, model_name, model_version);
 CREATE INDEX IF NOT EXISTS ix_ml_pred_ts    ON ml_predictions(ts_utc DESC);
 CREATE INDEX IF NOT EXISTS ix_ml_pred_model ON ml_predictions(model_name);
+
+-- Related events grouped into one thing to look at. Five alerts about one PowerShell
+-- chain is five chances to dismiss it; one incident with five events is one decision.
+CREATE TABLE IF NOT EXISTS security_incidents (
+  id          INTEGER PRIMARY KEY,
+  opened_utc  TEXT NOT NULL,
+  updated_utc TEXT NOT NULL,
+  closed_utc  TEXT,
+  title       TEXT,
+  link_key    TEXT,            -- what ties the events together (process, pid, path)
+  risk_score  INTEGER,
+  risk_band   TEXT,
+  event_count INTEGER DEFAULT 0,
+  risk_json   TEXT,            -- the full component breakdown
+  explanation TEXT             -- the grounded, human-readable reasons
+);
+CREATE INDEX IF NOT EXISTS ix_incident_open ON security_incidents(closed_utc, updated_utc DESC);
+CREATE INDEX IF NOT EXISTS ix_incident_risk ON security_incidents(risk_score DESC);
+
+-- Membership. Raw events are never hidden or moved; an incident just points at them.
+CREATE TABLE IF NOT EXISTS incident_events (
+  incident_id INTEGER NOT NULL,
+  event_id    INTEGER NOT NULL,
+  PRIMARY KEY (incident_id, event_id)
+);
 """
 
 
@@ -310,6 +335,55 @@ class Store:
                 "SELECT * FROM events WHERE ts_utc >= ? AND ts_utc < ? "
                 "AND source != 'system' ORDER BY ts_utc", (start_iso, end_iso))]
 
+    GROUPABLE = ("source", "kind", "severity", "process_name", "dest_host", "confidence")
+
+    def count_by(self, column: str, since_iso: str | None = None, limit: int = 20,
+                 **eq) -> list[dict]:
+        """GROUP BY one column, newest window first. Column is whitelisted, not interpolated
+        from caller input -- this is reachable from the assistant, which takes free text."""
+        if column not in self.GROUPABLE:
+            raise ValueError(f"cannot group by {column!r}")
+        sql = f"SELECT {column} AS value, COUNT(*) c FROM events WHERE {column} IS NOT NULL"
+        args: list = []
+        if since_iso:
+            sql += " AND ts_utc >= ?"
+            args.append(since_iso)
+        for col, val in eq.items():
+            if col in FIELDS and val is not None:
+                sql += f" AND {col} = ?"
+                args.append(val)
+        sql += f" GROUP BY {column} ORDER BY c DESC LIMIT ?"
+        args.append(min(int(limit), 200))
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql, args)]
+
+    def event(self, event_id: int) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM events WHERE id=?", (int(event_id),)).fetchone()
+        return dict(row) if row else None
+
+    def incident_for_event(self, event_id: int) -> dict | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT s.* FROM security_incidents s JOIN incident_events ie "
+                "ON ie.incident_id = s.id WHERE ie.event_id = ? ORDER BY s.id DESC LIMIT 1",
+                (int(event_id),)).fetchone()
+        return dict(row) if row else None
+
+    def events_after(self, event_id: int, limit: int = 500) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM events WHERE id > ? AND source != 'system' "
+                "ORDER BY id LIMIT ?", (int(event_id), int(limit)))]
+
+    def events_before(self, event_id: int, limit: int = 10) -> list[dict]:
+        """The `limit` events immediately preceding one, oldest first."""
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute(
+                "SELECT * FROM events WHERE id < ? AND source != 'system' "
+                "ORDER BY id DESC LIMIT ?", (int(event_id), int(limit)))]
+        return list(reversed(rows))
+
     def first_event_ts(self) -> str | None:
         with self._lock:
             return self._db.execute("SELECT MIN(ts_utc) t FROM events").fetchone()["t"]
@@ -379,6 +453,85 @@ class Store:
                 "by_model": {r["model_name"]: r["c"] for r in self._db.execute(
                     "SELECT model_name, COUNT(*) c FROM ml_predictions GROUP BY model_name")},
             }
+
+    # ---------- incidents ----------
+
+    def open_incidents(self, since_iso: str) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM security_incidents WHERE closed_utc IS NULL "
+                "AND updated_utc >= ? ORDER BY updated_utc DESC", (since_iso,))]
+
+    def create_incident(self, *, title: str, link_key: str) -> int:
+        ts = now_iso()
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO security_incidents (opened_utc, updated_utc, title, link_key, "
+                "risk_score, risk_band, event_count) VALUES (?,?,?,?,0,'LOW',0)",
+                (ts, ts, title, link_key))
+            self._db.commit()
+            return int(cur.lastrowid)
+
+    def add_incident_event(self, incident_id: int, event_id: int) -> bool:
+        """True if newly added. Membership is a set -- re-adding is a no-op."""
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO incident_events (incident_id, event_id) VALUES (?,?)",
+                (incident_id, event_id))
+            if cur.rowcount:
+                self._db.execute(
+                    "UPDATE security_incidents SET event_count = event_count + 1, "
+                    "updated_utc = ? WHERE id = ?", (now_iso(), incident_id))
+            self._db.commit()
+            return bool(cur.rowcount)
+
+    def update_incident_risk(self, incident_id: int, *, score: int, band: str,
+                             risk_json: str, explanation: str, title=None) -> None:
+        with self._lock:
+            self._db.execute(
+                "UPDATE security_incidents SET risk_score=?, risk_band=?, risk_json=?, "
+                "explanation=?, updated_utc=?" + (", title=?" if title else "") +
+                " WHERE id=?",
+                ([score, band, risk_json, explanation, now_iso()]
+                 + ([title] if title else []) + [incident_id]))
+            self._db.commit()
+
+    def incident_events(self, incident_id: int) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT e.* FROM events e JOIN incident_events ie ON ie.event_id = e.id "
+                "WHERE ie.incident_id = ? ORDER BY e.id", (incident_id,))]
+
+    def incidents(self, limit=50, min_score=0) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM security_incidents WHERE risk_score >= ? "
+                "ORDER BY id DESC LIMIT ?", (int(min_score), min(int(limit), 500)))]
+
+    def incident(self, incident_id: int) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM security_incidents WHERE id=?",
+                                   (incident_id,)).fetchone()
+        return dict(row) if row else None
+
+    def close_incidents(self, before_iso: str) -> int:
+        with self._lock:
+            n = self._db.execute(
+                "UPDATE security_incidents SET closed_utc=? WHERE closed_utc IS NULL "
+                "AND updated_utc < ?", (now_iso(), before_iso)).rowcount
+            self._db.commit()
+        return n
+
+    def incident_stats(self) -> dict:
+        with self._lock:
+            rows = {r["risk_band"]: r["c"] for r in self._db.execute(
+                "SELECT risk_band, COUNT(*) c FROM security_incidents GROUP BY risk_band")}
+            total = self._db.execute("SELECT COUNT(*) c FROM security_incidents").fetchone()["c"]
+            open_now = self._db.execute(
+                "SELECT COUNT(*) c FROM security_incidents WHERE closed_utc IS NULL"
+            ).fetchone()["c"]
+        return {"total": total, "open": open_now, "by_band": rows,
+                "high_risk": rows.get("HIGH", 0) + rows.get("CRITICAL", 0)}
 
     def prune(self, days: int) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")

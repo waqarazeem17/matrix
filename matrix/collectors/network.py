@@ -18,6 +18,7 @@ import psutil
 from . import Poller
 
 SKIP_PORTS = {137, 138, 5353, 1900, 5355}  # NetBIOS/mDNS/SSDP/LLMNR chatter
+LOW_PORT_MAX = 10000   # below this, a new listener is genuinely notable
 
 
 def _classify(ip: str) -> str | None:
@@ -88,7 +89,15 @@ class NetworkWatcher(Poller):
                 continue
             if c.status == psutil.CONN_LISTEN and c.laddr:
                 name, path = self._proc(c.pid)
-                listening[f"{c.laddr.port}/{name or c.pid}"] = path or ""
+                # A process on a LOW port is news -- that is where services live, and a new
+                # one is worth telling you about. A process cycling HIGH ports is ordinary
+                # developer tooling (java.exe alone was measured opening 8 in an hour), so
+                # those key on the process instead: you hear about it once, not per port.
+                key = (f"{c.laddr.port}/{name or c.pid}" if c.laddr.port < LOW_PORT_MAX
+                       else f"high-port/{name or c.pid}")
+                # The key deduplicates; the value still carries the ACTUAL port, because
+                # "python.exe started listening" without saying where is not much use.
+                listening[key] = f"{c.laddr.port}|{path or ''}"
                 continue
             if not c.raddr or c.status != psutil.CONN_ESTABLISHED:
                 continue
@@ -114,13 +123,16 @@ class NetworkWatcher(Poller):
         # snapshot_diff rewrites stored state, so it must be called exactly once per poll.
         added, removed = self.store.snapshot_diff("listen", listening)
         for kind, items in (("listen_added", added), ("listen_removed", removed)):
-            for key, path in items:
-                port, _, who = key.partition("/")
+            for key, value in items:
+                prefix, _, who = key.partition("/")
+                actual_port, _, path = str(value or "").partition("|")
+                port = actual_port if actual_port.isdigit() else prefix
                 self.store.add_event(
                     "network", kind, process_name=who, process_path=path or None,
                     dest_port=int(port) if port.isdigit() else None,
                     detail=("a process started accepting inbound connections"
-                            if kind == "listen_added" else "stopped listening"),
+                            if kind == "listen_added" else "stopped listening")
+                    + (f" on port {port}" if port.isdigit() else ""),
                 )
 
     def stop(self) -> None:

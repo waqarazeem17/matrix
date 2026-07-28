@@ -144,6 +144,7 @@ _SEVERITY = {
     ("ml", "pe_malware"): "high",
     ("ml", "pe_suspicious"): "medium",
     ("ml", "anomalous_window"): "medium",
+    ("ml", "anomalous_sequence"): "medium",
     ("persistence", "added"): "high",
     ("persistence", "removed"): "medium",
     ("devices", "usb_added"): "medium",

@@ -112,6 +112,8 @@ class MLBridge:
             "any_available": any(m["available"] for m in models),
             "counts": self.store.ml_counts(),
             "pescan": scanner.status() if scanner else {"enabled": False},
+            "incidents": (self.store.incident_stats()
+                          if hasattr(self.store, "incident_stats") else {}),
         }
 
     # ---- loading ----

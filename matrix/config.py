@@ -71,6 +71,15 @@ DEFAULTS: dict = {
     "ml_shadow_mode": True,
     "ml_scan_pe": True,         # statically analyse new PE files (never executed)
     "ml_max_file_mb": 64,       # skip PE files larger than this
+    "incidents": True,          # group related events and score them
+
+    # --- assistant (ml/assistant/) ---
+    # Answers questions about your own data. Retrieval is deterministic; a language model
+    # is OPTIONAL and only rewords facts already retrieved. Default needs no model at all.
+    "assistant": True,
+    "assistant_provider": "none",   # none | ollama | openai
+    "assistant_model": "",
+    "assistant_base_url": "",
 }
 
 
@@ -132,6 +141,11 @@ EDITABLE = {
     "ml_shadow_mode": lambda v: bool(v),
     "ml_scan_pe": lambda v: bool(v),
     "ml_max_file_mb": lambda v: max(1, min(512, int(v))),
+    "incidents": lambda v: bool(v),
+    "assistant": lambda v: bool(v),
+    "assistant_provider": lambda v: v if v in ("none", "ollama", "openai") else "none",
+    "assistant_model": lambda v: str(v)[:80],
+    "assistant_base_url": lambda v: str(v)[:200] if str(v).startswith(("http://", "https://")) or not v else "",
 }
 
 

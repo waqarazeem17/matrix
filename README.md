@@ -112,8 +112,7 @@ and everything else works.
                                       |
                   +-------------------+-------------------+
               EMBER-LightGBM     IsolationForest        DeepLog
-              PE malware         behaviour windows      sequences
-                                                        (phase 4)
+              PE malware         behaviour windows      event sequences
                                       |
                               Dashboard (127.0.0.1)
 ```
@@ -175,7 +174,145 @@ severity until you have compared it against the deterministic rules.
 
 ### 3. DeepLog — sequence anomaly
 
-Not yet implemented (phase 4). LSTM next-event prediction; surprisal as the anomaly score.
+An LSTM predicting the next event type from the previous 10 (Du et al., CCS 2017, applied
+to Matrix's own stream rather than HDFS logs). Two outputs per prediction:
+
+- **top-k membership** — was what actually happened among the model's k most likely next
+  events? This is the anomaly criterion, robust to the model merely being uncertain.
+- **surprisal** — `-log P(actual)`. This is the score, used for ranking and by the risk
+  engine, because "how surprising" beats a yes/no.
+
+Sequences never straddle a period when Matrix was not running: a gap longer than 15 minutes
+splits the session. Otherwise the model learns that "shutdown then boot" is a normal
+transition and every restart looks ordinary.
+
+Vocabulary is derived from `rules.catalog()` and **sorted**, so token 7 means the same event
+type on every machine. `ml/sequence/sequences.py` is stdlib-only — Matrix tokenises locally
+and sends token ids to the worker, so the model never scores a differently-built sequence
+than it trained on.
+
+### 4. Risk engine — fusing the signals
+
+Six signals become one 0–100 score with bands **LOW / MEDIUM / HIGH / CRITICAL**.
+
+| Signal | Max points | Source |
+|---|---|---|
+| PE malware model | 40 | EMBER probability, rescaled around the model's own threshold |
+| Deterministic rules | 25 | severity of the rules that fired |
+| Behaviour anomaly | 20 | IsolationForest distance below its threshold |
+| Process behaviour | 15 | unsigned, run-from-Temp, script-host-from-Office |
+| Sequence anomaly | 15 | DeepLog surprisal (absent for now) |
+| Network anomaly | 10 | first-contact destinations, unusual ports, correlated uploads |
+
+Three design decisions that matter more than the weights:
+
+**It accumulates evidence rather than averaging.** Averaging would mean a *missing* signal
+lowers the score — an untrained sequence model would make a confirmed-malicious executable
+look safer. Absent signals contribute zero and are reported as absent.
+
+**The weights sum to 125, capped at 100.** So corroborating signals reach CRITICAL while no
+single signal can. The largest single weight (40) sits below the CRITICAL floor (75), and
+`ml/risk/config.py` asserts that invariant at import — raising a weight past it fails loudly
+instead of silently letting one model declare a crisis.
+
+**Probabilities are rescaled around each model's own threshold.** A raw 0.83 means "just
+over the line" for a model operating at 0.827 and "very confident" for one at 0.5. Rescaling
+keeps scores comparable across retrains.
+
+Unevaluated or thin-history models are discounted to 40% rather than trusted at face value.
+
+### 5. Explainable findings
+
+Every incident carries a written explanation, and **every line traces to a value in the
+evidence**. No language model is involved and none is needed — the explanation is a
+rendering of the evidence, which is exactly what makes it trustworthy.
+
+It also reports what was **not** available, so a low score is never mistaken for
+"everything was checked and came back clean":
+
+```
+LOW - 15/100. Nothing here departs much from normal for this machine.
+
+  - Matrix's deterministic rules fired 1 medium-severity - these are recorded facts,
+    not model output.
+  - Specifically: network/listen_added.
+  - Used port(s) a desktop rarely talks to: 14449.
+
+Contributions:
+  deterministic rules       12.5 / 25   rule signals: 1 medium
+  network anomaly            2.5 / 10   unusual port(s): 14449
+
+Not available:
+  behaviour anomaly        no behaviour window scored
+  PE malware model         no PE analysed in this incident
+  process behaviour        no process-behaviour flags
+  sequence anomaly         sequence model not available
+```
+
+### 6. AI Security Assistant
+
+Ask questions about **your own data**, in the ASSISTANT tab or via `POST /api/assistant`.
+
+```
+question -> route()    keyword scoring picks a tool (transparent, no model)
+         -> fetch()    deterministic query against YOUR database
+         -> render()   facts become an answer, by template
+         -> provider   OPTIONAL: a model rewords the draft, given only those facts
+```
+
+**Retrieval always runs first, and a language model can never change what was found -- only
+how it reads.** That ordering is what makes "the assistant must not invent security events"
+structural rather than a prompt instruction. Nine tools cover recent activity, high-risk
+events, unusual processes, incident summaries, per-event explanations, day-over-day
+comparison, downloads, destinations and model status.
+
+Every answer ships with the **evidence rows it was built from**, so you can check it.
+
+If the router cannot match a question confidently it says so and lists what it *can*
+retrieve. Guessing at a security answer is worse than admitting the question was not
+understood.
+
+**No language model is required, and none is used by default.** The `none` provider composes
+answers from templates over retrieved facts and is always available. Optional providers:
+
+| Provider | Needs | Notes |
+|---|---|---|
+| `none` (default) | nothing | templates over retrieved facts; nothing leaves the machine |
+| `ollama` | a local Ollama server | localhost only, no key, no internet |
+| `openai` | `MATRIX_LLM_API_KEY` in the **environment** | any OpenAI-compatible endpoint |
+
+API keys are read from the environment only and never written to `config.toml` -- a
+plaintext file in `%LOCALAPPDATA%` is the wrong home for a credential. The dashboard states
+whether an answer was reworded by a model or composed directly from your data.
+
+```toml
+assistant = true
+assistant_provider = "none"   # none | ollama | openai
+assistant_model = ""
+assistant_base_url = ""
+```
+
+### 7. Incident grouping
+
+Five alerts about one PowerShell chain is five chances to shrug it off. One incident with
+five events is one decision.
+
+```
+powershell.exe starts
+  -> writes updater.exe to %TEMP%
+  -> the PE model flags it
+  -> updater.exe contacts a host never seen before
+  -> a Run key appears
+= INCIDENT, CRITICAL, 5 related events
+```
+
+Events are linked by process name, PID, or filename — the last one matters because
+"process A writes file B, then file B runs" would otherwise be two unrelated incidents.
+Notable events open an incident; ordinary ones join an existing one when they share a link
+key, which is how the chain gets captured. An incident closes after 15 idle minutes.
+
+**Raw events are never hidden or moved.** An incident only points at them, and the API can
+expand it: `GET /api/incidents`, `GET /api/incident/<id>`.
 
 ---
 
@@ -192,7 +329,9 @@ that is enforced in code, not by convention.
 |---|---|---|---|---|
 | **EMBER-LightGBM** | supervised, PE static | ✅ active | 270,000 EMBER rows | **ROC-AUC 0.99503** |
 | **IsolationForest** | unsupervised, behaviour | ⚠ shadow | 2 windows | **not usable yet — needs history** |
-| **DeepLog** | sequence | ✖ not built | — | phase 4 |
+| **DeepLog** | LSTM, next-event | ⚠ shadow | 440 sequence pairs | **+0.22 lift over baseline, but thin** |
+| **Risk engine** | rule-based fusion | ✅ active | n/a — not learned | 6 signals -> 0-100 |
+| **Explainer** | evidence rendering | ✅ active | n/a — not learned | grounded, no LLM |
 
 ### EMBER-LightGBM v1.0 — full results
 
@@ -269,6 +408,97 @@ python -m ml.anomaly.build_dataset && python -m ml.anomaly.train && python -m ml
 ```
 
 500 windows is about 2 days of uptime. A week is better.
+
+### DeepLog v1.0 — honest status
+
+An LSTM (2 layers, 64 hidden, 32-dim embeddings, 249 KB) predicting the next event type
+from the previous 10. Trained on 440 pairs from 0.6 hours of observation — **also far below
+what it needs**, and also confined to `shadow`.
+
+| | Value |
+|---|---|
+| Training loss | 3.27 → 0.67 over 30 epochs |
+| Validation loss | 3.03 → 0.66, bottoming at epoch 20 then rising |
+| **Top-1 accuracy (holdout)** | **0.8378** |
+| **Majority-class baseline** | **0.6216** (always predict `procs/started`) |
+| **Lift over baseline** | **+0.2162** |
+| Top-5 accuracy | 0.9910 |
+| Distinct next-events in holdout | **4** |
+| Surprisal threshold (1% budget) | 7.5715 |
+| Injected-sequence detection | 4 / 5 |
+
+**Read those numbers together, not separately.** Three caveats that matter more than the
+headline:
+
+1. **Top-1 of 0.84 sounds good until you see the 0.62 baseline.** The +0.22 lift is real
+   learning, but the raw accuracy is inflated by a stream where 62% of next-events are the
+   same token. `evaluate.py` prints the baseline alongside the accuracy for exactly this
+   reason, and warns when the lift falls below 0.02.
+2. **Only 4 distinct next-events appeared in the holdout**, so top-5 accuracy of 0.991 is
+   nearly meaningless — five guesses cover the entire observed space.
+3. **The 4/5 injected detection is a knife-edge, not discrimination.** The five surprisals
+   were 8.23, 8.00, 7.62, 7.61, 7.54 against a threshold of 7.57. They are all clustered in
+   a 0.7-wide band; the one "miss" is 0.036 below the line. Change the alert budget from 1%
+   to 2% and the result flips. The model is not separating these sequences — it is assigning
+   them all roughly the same low probability, and the threshold happens to bisect the
+   cluster.
+
+Same fix as the behaviour model: let Matrix run for days, then rebuild and retrain.
+
+```bash
+python -m ml.sequence.build_sequences && python -m ml.sequence.train && python -m ml.sequence.evaluate
+```
+
+### Measured detection — benign attack emulation
+
+`ml/emulate/` performs safe, reversible emulations of adversary *behaviour* on your own
+machine, records exactly when each happened, and joins that against `matrix.db`. This
+replaces synthetic probes with real recall and latency. **No malware is involved** — each
+technique reproduces the shape of an action using ordinary Windows operations, and undoes
+itself.
+
+```bash
+python -m ml.emulate.runner            # DRY RUN, prints exactly what it would touch
+python -m ml.emulate.runner --run
+python -m ml.emulate.evaluate --quiet-hours 1
+```
+
+Measured run, 6 MITRE-mapped techniques:
+
+| Technique | | Caught | Latency |
+|---|---|---|---|
+| T1074.001 | Local data staging | yes | 0.0s |
+| T1485 | Data destruction (mass delete) | yes | 0.0s |
+| T1571 | Non-standard listening port | yes | 2.0s |
+| T1071.001 | New outbound destination | yes | 2.0s |
+| T1036.005 | Execution from a temp path | **no** | — |
+| T1547.001 | Registry Run key persistence | yes | 25.0s |
+
+```
+detection rate    5/6 = 83%
+mean latency      5.8s
+layer coverage    rules x5
+false positives   0 medium+ in a quiet hour  (208 startup-burst events excluded)
+```
+
+**Three findings worth more than the headline:**
+
+1. **Every detection came from the deterministic rules. The three trained models
+   contributed nothing.** EMBER never saw the file (it lives under `%TEMP%`, which is in
+   `ignore_globs`); the behaviour and sequence models are in shadow mode on thin history.
+   The ML layer currently adds explanation and risk fusion, not detection.
+2. **T1036.005 is a genuine gap.** `cmd.exe /c exit` finishes in ~50 ms and the process
+   collector polls every 5 s, so a short-lived process is never characterised. Sysmon mode
+   would close this; polling cannot.
+3. **Restarting Matrix produces ~200 medium+ events.** Snapshot collectors diff against the
+   last session, so listening ports and per-user services that changed while the monitor was
+   down all report as new. Real changes, wrong severity — the evaluator excludes them from
+   the false-positive rate and says how many it excluded.
+
+Two noise bugs the harness surfaced and that are now fixed: per-user service instances
+(`cbdhsvc_a19c9`) were re-reported as new services every logon at HIGH severity, and
+processes cycling high listening ports (java.exe opened 8 in an hour) generated one alert
+each. Before those fixes the measured rate was ~480 false positives per day.
 
 #### How an unlabelled model gets evaluated
 
@@ -381,7 +611,35 @@ python -c "import json;from ml.common import Registry;print(json.dumps(Registry(
 loopback so a web page cannot DNS-rebind onto it.
 
 Tabs: **ALL · FILES · DOWNLOADS · NETWORK · UPLOADS · ANALYSIS · SECURITY · SYSMON ·
-SETTINGS**
+INCIDENTS · ASSISTANT · AI · SETTINGS**
+
+### AI tab
+
+- Cards: AI status (ACTIVE / SHADOW / OFF), files analyzed, malicious, anomalous windows,
+  high-risk incidents
+- **Model status** — one card per model: version, dataset, training date, sample count, and
+  its metrics. A model that has never been evaluated shows *"Not evaluated — no metrics
+  exist"* rather than a blank or a zero, because a blank cell reads like a bad score and a
+  zero reads like a measurement
+- 24-hour activity histogram and an incident risk-level distribution
+- **Inference worker health** — whether the `.venv-ml` child process is running, whether
+  the venv exists at all, PE scans completed/cached/errored, queue depth
+- **Recent AI findings** — time, target, model, score, verdict, and the top contributing
+  features for that specific file
+
+### Incidents tab
+
+Incident list on the left with a risk bar per incident; click one for:
+
+- The fused score, band, and one-line summary
+- **Why Matrix flagged this** — the grounded reasons
+- **Not available** — components with no evidence, so a low score is never mistaken for
+  "everything was checked and came back clean"
+- **Risk breakdown** — a bar per component showing points scored out of its maximum
+- **Event chain** — every member event in order, with the arrows between them
+
+The AI and Incidents tabs refresh on entry and on demand rather than every 2 seconds:
+re-rendering an explanation while you are reading it moves the text under your cursor.
 
 - Header pills: uptime, Sysmon state, machine-wide throughput, pause toggle
 - Cards: total events, last 24h, medium and high counts
@@ -446,11 +704,11 @@ survives the process being killed, which is the exact scenario this tool exists 
 python test_matrix.py
 ```
 
-Runs with **no dependencies installed** — 22 checks over the store and CSV mirror, snapshot
+Runs with **no dependencies installed** — 28 checks over the store and CSV mirror, snapshot
 diffing, upload correlation, config round-trip, destination novelty, volume baselining, the
 ML prediction cache, feature schemas, the model registry, graceful degradation, PE header
-parsing, EMBER's feature layout, window features and bucketing, notification gating, settings
-validation and sensitive-file scoring.
+parsing, EMBER's feature layout, window features and bucketing, sequence tokenising, assistant routing and grounding, risk fusion, explanation grounding, incident grouping,
+notification gating, settings validation and sensitive-file scoring.
 
 ---
 
@@ -483,10 +741,12 @@ Stated rather than quietly missing.
 | 4 · ML foundation, registry, graceful degradation | done |
 | 5 · EMBER PE malware detection | done |
 | 6 · behaviour anomaly model | pipeline done, needs data |
-| 7 · DeepLog sequence model | next |
-| 8 · risk engine, explainability, incident grouping | planned |
-| 9 · AI assistant over your own data | planned |
-| 10 · attack-emulation evaluation harness | planned |
+| 7 · risk engine, explainability, incident grouping | done |
+| 8 · dashboard AI pages (model status, risk breakdown, incident view) | done |
+| 9 · DeepLog sequence model | pipeline done, needs data |
+| 10 · AI assistant over your own data | done |
+| 11 · attack-emulation evaluation harness | done |
+| 12 · performance measurement, PyInstaller packaging | next |
 
 ---
 

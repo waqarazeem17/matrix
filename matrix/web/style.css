@@ -189,6 +189,60 @@ label.row { cursor: pointer; }
 .ok { color: var(--green); }
 .bad-text { color: var(--red); }
 
+/* ---- AI + incidents ---- */
+.models { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.model { border: 1px solid var(--line); padding: 10px 12px; background: #061109; }
+.model-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.model-name { color: var(--green); }
+.off { color: var(--mute); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 11px;
+      margin: 8px 0; }
+.kv span:nth-child(odd) { color: var(--mute); }
+.kv span:nth-child(even) { overflow-wrap: anywhere; }
+table.mini { width: 100%; font-size: 11px; margin-top: 6px; }
+table.mini td { padding: 2px 4px; border-bottom: 1px dotted #12281e; }
+
+/* Risk bar. Band colour is the only place risk is expressed as colour alone, so the
+   numeric score sits inside it too. */
+.riskbar { position: relative; height: 16px; background: #04100c;
+           border: 1px solid var(--line); margin: 6px 0; }
+.riskbar > div { height: 100%; background: var(--mute); }
+.riskbar > span { position: absolute; right: 5px; top: 0; font-size: 11px; line-height: 16px; }
+.b-low > div { background: #2c6b48; }
+.b-med > div { background: var(--amber); }
+.b-high > div { background: #ff7a1a; }
+.b-crit > div { background: var(--red); }
+.b-comp > div { background: var(--green); }
+.tag.b-low { color: var(--dim); }
+.tag.b-med { color: var(--amber); border-color: #4d3a00; }
+.tag.b-high { color: #ff7a1a; border-color: #4d2a00; }
+.tag.b-crit { color: var(--red); border-color: #4d0f16; background: #1a0508; }
+.num.big { font-size: 40px; line-height: 1; }
+.num.big.b-crit, .num.big.b-high { color: var(--red); }
+.num.big.b-med { color: var(--amber); }
+
+.inc { border: 1px solid var(--line); padding: 9px 11px; margin-bottom: 8px;
+       cursor: pointer; background: #061109; }
+.inc:hover { border-color: var(--green); }
+.inc.sel { border-color: var(--green); background: #08180f; }
+.inc-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.inc-title { overflow-wrap: anywhere; }
+.inc-score { display: flex; align-items: center; gap: 18px; }
+
+.comp { margin-bottom: 12px; }
+.comp-head { display: flex; justify-content: space-between; font-size: 12px; }
+
+.chain { display: flex; flex-direction: column; }
+.step { border-left: 2px solid var(--green); padding: 5px 10px; background: #061109;
+        display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.step-what { color: var(--dim); overflow-wrap: anywhere; flex: 1; min-width: 120px; }
+.arrow { color: var(--green); padding: 1px 0 1px 14px; font-size: 13px; }
+
+.reasons { margin: 0; padding-left: 18px; }
+.reasons li { padding: 3px 0; }
+.reasons.dim li { color: var(--mute); }
+code { color: var(--green); background: #04100c; padding: 0 3px; }
+
 /* An inferred row must never read like a recorded fact. */
 tr.inferred td { border-left: 0; }
 tr.inferred td.path, tr.inferred td.dest { font-style: italic; opacity: .85; }
@@ -196,3 +250,15 @@ tr.inferred td.path, tr.inferred td.dest { font-style: italic; opacity: .85; }
   color: var(--amber); border: 1px dashed #4d3a00; padding: 0 4px;
   font-size: 10px; margin-left: 6px;
 }
+
+.bandrow { display: grid; grid-template-columns: 72px 1fr; gap: 10px; align-items: center; }
+.bandrow .lbl { font-size: 10px; }
+
+.suggest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.suggest .btn { text-align: left; }
+.answer {
+  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim);
+  font: inherit; background: #04100c; border: 1px solid var(--line); padding: 10px 12px;
+  max-height: 420px; overflow-y: auto;
+}
+details summary { cursor: pointer; }
