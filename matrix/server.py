@@ -95,6 +95,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(store.ml_recent(
                 limit=self._filters(qs)["limit"],
                 model_name=(qs.get("model") or [None])[0]))
+        if url.path == "/api/profiles":
+            profiler = self.ctx.get("profiler")
+            name = (qs.get("process") or [None])[0]
+            if profiler is None:
+                return self._json({"enabled": False, "profiles": []})
+            return self._json(profiler.profile_of(name) if name else profiler.summary())
         if url.path == "/api/incidents":
             filters = self._filters(qs)
             rows = store.incidents(limit=filters["limit"] or 50,
@@ -215,12 +221,23 @@ class Handler(BaseHTTPRequestHandler):
         if "collectors" in changes and sup:
             sup.apply(changes["collectors"])
 
-        result = self._settings()
+        # Applied BEFORE the response is built, or the returned values describe the state
+        # from a moment ago and the settings tab redraws itself with a stale checkbox.
+        startup_error = None
         if "startup" in payload:
+            wanted = bool(payload["startup"])
             try:
-                result["startup_enabled"] = startup.set_enabled(bool(payload["startup"]))
+                startup.set_enabled(wanted)
+                # Persist the preference too, or first-run registration would silently put
+                # the entry back on the next launch.
+                cfg["autostart"] = wanted
+                config.save({"autostart": wanted})
             except OSError as exc:
-                result["error"] = f"could not update startup entry: {exc}"
+                startup_error = f"could not update startup entry: {exc}"
+
+        result = self._settings()
+        if startup_error:
+            result["error"] = startup_error
         # port only binds at launch; everything else above is live
         if "port" in payload:
             result["restart_required"] = ["port"]
@@ -254,8 +271,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # psutil.net_io_counters() enumerates every adapter and costs ~9 ms (measured), which
+    # the dashboard was paying every 2 seconds for a number that does not need sub-second
+    # freshness. Cached across requests.
+    _net_cache: tuple = (0.0, None)
+
+    @classmethod
+    def _net_io(cls):
+        when, value = cls._net_cache
+        if value is None or time.time() - when > 2.0:
+            value = psutil.net_io_counters()
+            cls._net_cache = (time.time(), value)
+        return value
+
     def _state(self):
-        io_counters = psutil.net_io_counters()
+        io_counters = self._net_io()
         sup = self.ctx.get("supervisor")
         return {
             "paused": self.ctx["store"].paused,

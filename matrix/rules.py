@@ -151,6 +151,7 @@ _SEVERITY = {
     ("devices", "usb_removed"): "low",
     ("procs", "started"): "low",
     ("procs", "suspicious"): "high",
+    ("profile", "deviation"): "medium",
     ("sysmon", "process_create"): "low",
     ("sysmon", "network_connect"): "low",
     ("sysmon", "file_create"): "low",

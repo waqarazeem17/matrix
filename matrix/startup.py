@@ -9,17 +9,19 @@ import sys
 import winreg
 from pathlib import Path
 
+from .appdir import launch_command
+
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NAME = "Matrix"  # collectors/persistence.py skips this name so we don't alert on ourselves
 
 
 def command() -> str:
-    """pythonw + the repo-root launcher. Python puts the launcher's directory on sys.path,
-    so this works regardless of the working directory the registry hands us."""
-    launcher = Path(__file__).resolve().parent.parent / "run.pyw"
-    pythonw = Path(sys.executable).with_name("pythonw.exe")
-    exe = pythonw if pythonw.exists() else Path(sys.executable)
-    return f'"{exe}" "{launcher}"'
+    """What gets written into the Run key.
+
+    matrix.exe when frozen; pythonw plus the repo launcher when running from source, so
+    neither case pops a console window at logon. See appdir.launch_command().
+    """
+    return launch_command()
 
 
 def install() -> str:
@@ -53,3 +55,33 @@ def set_enabled(on: bool) -> bool:
     else:
         uninstall()
     return status() is not None
+
+
+def ensure_registered(cfg: dict) -> tuple[bool, str]:
+    """Register Matrix to start with Windows on first run.
+
+    Runs once. If you later untick it in Settings, that writes `autostart = false` to
+    config.toml, and this leaves it alone from then on -- a monitor that silently
+    reinstates its own autostart entry after you removed it is malware behaviour, not
+    security software.
+
+    Returns (registered, why) for the startup banner.
+    """
+    if not cfg.get("autostart", True):
+        return status() is not None, "autostart disabled in settings"
+    existing = status()
+    if existing is None:
+        try:
+            return True, f"registered to start with Windows: {install()}"
+        except OSError as exc:
+            return False, f"could not register autostart: {exc}"
+    # Already there, but pointing somewhere else -- e.g. you built matrix.exe after having
+    # run from source. Repoint it rather than leaving a stale command behind.
+    wanted = command()
+    if existing.strip() != wanted.strip():
+        try:
+            install()
+            return True, f"autostart updated to {wanted}"
+        except OSError as exc:
+            return True, f"autostart entry is stale and could not be updated: {exc}"
+    return True, "already starts with Windows"

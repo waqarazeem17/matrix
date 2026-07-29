@@ -5,13 +5,15 @@ import os
 import tomllib
 from pathlib import Path
 
+from .appdir import bundled
+
 APP_NAME = "Matrix"
 
 HOME = Path(os.environ.get("MATRIX_HOME") or Path(os.environ["LOCALAPPDATA"]) / "Matrix")
 DB_PATH = HOME / "matrix.db"
 HISTORY_DIR = HOME / "history"
 CONFIG_PATH = HOME / "config.toml"
-WEB_DIR = Path(__file__).parent / "web"
+WEB_DIR = bundled("matrix", "web")   # baked into the exe; see appdir.py
 
 _USER = Path(os.environ["USERPROFILE"])
 
@@ -32,6 +34,11 @@ DEFAULTS: dict = {
         "*\\.git\\*", "*\\node_modules\\*", "*\\__pycache__\\*",
         "*\\AppData\\*", "*\\$RECYCLE.BIN\\*",
     ],
+    # Matrix registers itself to start with Windows on first run. Unticking it in the
+    # settings tab sets this to false, and it is then never re-registered -- software that
+    # reinstates its own autostart after you removed it is the behaviour this tool exists
+    # to catch.
+    "autostart": True,
     "port": 8787,
     "toast_min_severity": "medium",   # low | medium | high
     "toast_max_per_min": 3,
@@ -72,6 +79,12 @@ DEFAULTS: dict = {
     "ml_scan_pe": True,         # statically analyse new PE files (never executed)
     "ml_max_file_mb": 64,       # skip PE files larger than this
     "incidents": True,          # group related events and score them
+    # Per-process behaviour profiles (matrix/profiles.py). Learns each program's normal
+    # parent, execution location, ports and active hours; flags first-time deviations.
+    "profiles": True,
+    "profile_min_observations": 50,   # before "never seen before" means anything
+    "profile_min_hours": 6,           # distinct hours seen before odd-hour detection
+    "profile_min_days": 3,            # days of coverage before judging time-of-day
 
     # --- assistant (ml/assistant/) ---
     # Answers questions about your own data. Retrieval is deterministic; a language model
@@ -137,11 +150,16 @@ EDITABLE = {
     "analysis": lambda v: bool(v),
     "spike_sigma": lambda v: max(1.0, min(10.0, float(v))),
     "novelty_min_dests": lambda v: max(0, min(1000, int(v))),
+    "autostart": lambda v: bool(v),
     "ml_enabled": lambda v: bool(v),
     "ml_shadow_mode": lambda v: bool(v),
     "ml_scan_pe": lambda v: bool(v),
     "ml_max_file_mb": lambda v: max(1, min(512, int(v))),
     "incidents": lambda v: bool(v),
+    "profiles": lambda v: bool(v),
+    "profile_min_observations": lambda v: max(5, min(10000, int(v))),
+    "profile_min_hours": lambda v: max(1, min(24, int(v))),
+    "profile_min_days": lambda v: max(0, min(90, int(v))),
     "assistant": lambda v: bool(v),
     "assistant_provider": lambda v: v if v in ("none", "ollama", "openai") else "none",
     "assistant_model": lambda v: str(v)[:80],

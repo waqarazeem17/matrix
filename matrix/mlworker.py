@@ -17,7 +17,11 @@ import subprocess
 import threading
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from .appdir import APP_DIR
+
+# Beside the executable, so a retrained model can be dropped in without
+# rebuilding matrix.exe.
+REPO_ROOT = APP_DIR
 VENV_PYTHON = REPO_ROOT / ".venv-ml" / "Scripts" / "python.exe"
 
 STARTUP_TIMEOUT = 60.0     # the ready line is printed before models load, so this is generous

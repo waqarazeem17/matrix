@@ -73,6 +73,9 @@ def render_unusual(f, data) -> list[str]:
     if f["suspicious_processes"]:
         lines.append("Processes flagged by the deterministic rules: "
                      + ", ".join(f["suspicious_processes"]) + ".")
+    if f.get("profile_deviations"):
+        lines.append("Programs doing something they have never done on this machine: "
+                     + "; ".join(f["profile_deviations"][:4]) + ".")
     if f.get("first_contact"):
         lines.append("Contacted for the first time ever: "
                      + "; ".join(f["first_contact"][:6]) + ".")

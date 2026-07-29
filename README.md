@@ -20,6 +20,7 @@ anywhere. There is no network client in this project, and no Docker.
 - [The AI layer](#the-ai-layer)
 - [Model results](#model-results)
 - [Training the models](#training-the-models)
+- [Using it, feature by feature](#using-it-feature-by-feature)
 - [The dashboard](#the-dashboard)
 - [Settings](#settings)
 - [Where data lives](#where-data-lives)
@@ -52,6 +53,22 @@ a fact, and this tool will not dress one up as one.
 
 ## Quick start
 
+Double-click **`matrix.exe`**. That is the whole installation.
+
+It sits in the system tray (hidden-icons flyout — drag it out to keep it visible), serves
+the dashboard at `http://127.0.0.1:8787`, and **registers itself to start with Windows on
+first run**. Left-click the tray icon for the dashboard; right-click for pause / CSV folder
+/ config / quit.
+
+Turn autostart off any time from **Settings → Start Matrix automatically**. That sticks:
+the preference is written to `config.toml` and Matrix never re-registers itself afterwards.
+Software that quietly reinstates its own autostart entry after you removed it is the
+behaviour this tool exists to catch.
+
+No admin rights, no installer, no service, no Docker.
+
+### Running from source instead
+
 ```bash
 pip install -r requirements.txt
 ```
@@ -59,14 +76,29 @@ pip install -r requirements.txt
 python -m matrix --open
 ```
 
-Start with Windows (per-user, no admin):
+`python scripts\startup.py --install` / `--uninstall` / `--status` manages autostart from
+the command line.
+
+### Building the exe
 
 ```bash
-python scripts\startup.py --install
+build.bat
 ```
 
-The tray icon lives in the hidden-icons flyout. Click for the dashboard, right-click for
-pause / CSV folder / config.
+Needs `pip install pyinstaller`. Produces a 20 MB single file in the repo root.
+
+The icon is generated from the tray icon's own drawing code, so the executable icon and
+the system-tray icon cannot drift apart:
+
+```bash
+python scripts\make_icon.py
+```
+
+The ML libraries are deliberately **not** bundled: inference runs in `.venv-ml` as a child
+process, so bundling numpy/lightgbm/torch would add hundreds of MB of code that never
+executes in the monitor's own process. Model artifacts and `ml/registry.json` are read from
+beside the executable rather than from inside it, so a **retrained model can be dropped in
+without rebuilding** — see `matrix/appdir.py` for how the two roots are kept apart.
 
 **Matrix runs fully without the AI layer.** If the models are not trained, the dashboard
 says so and every collector keeps working.
@@ -137,7 +169,7 @@ makes "works without the ML environment" structurally true rather than aspiratio
 
 ## The AI layer
 
-Three models, each modular and each degrading to "unavailable, here's why".
+Three trained models plus four analytic layers, each modular and each degrading to "unavailable, here's why".
 
 ### 1. EMBER-LightGBM — PE malware detection
 
@@ -191,7 +223,37 @@ type on every machine. `ml/sequence/sequences.py` is stdlib-only — Matrix toke
 and sends token ids to the worker, so the model never scores a differently-built sequence
 than it trained on.
 
-### 4. Risk engine — fusing the signals
+### 4. Process behaviour profiles
+
+What is normal for **this program on this machine**, learned rather than configured.
+
+```
+powershell.exe normally: launched by explorer, runs from System32, talks to nothing,
+                         active 09:00-18:00
+powershell.exe now:      launched by winword.exe, running from %TEMP%, port 4444, 03:00
+```
+
+Four dimensions per process — parent, execution location, port, hour — each a set of things
+that process has been observed doing. A deviation is a member that has never appeared before.
+
+Deliberately **not** included: destinations. `analyze.py` already owns per-process
+destination novelty, so profiling adds the dimensions that were missing rather than
+computing the same idea twice under two names.
+
+Three gates stop it crying wolf:
+
+- **50 observations** before "never seen before" means anything.
+- **Hour deviations need several days of coverage.** Without that gate a profile crosses
+  the maturity line mid-morning and then reports every remaining hour of its first day as
+  unprecedented — true, and useless.
+- **Severity scales with corroboration.** One deviation is usually a program doing something
+  ordinary for the first time; two at once on a shell or script host is worth attention.
+
+Profiles live in the `snapshots` table, so they survive restarts. No model, no training
+step, no dependencies — set membership over the event stream. Feeds the risk engine's
+`process` component and `GET /api/profiles`.
+
+### 5. Risk engine — fusing the signals
 
 Six signals become one 0–100 score with bands **LOW / MEDIUM / HIGH / CRITICAL**.
 
@@ -221,7 +283,7 @@ keeps scores comparable across retrains.
 
 Unevaluated or thin-history models are discounted to 40% rather than trusted at face value.
 
-### 5. Explainable findings
+### 6. Explainable findings
 
 Every incident carries a written explanation, and **every line traces to a value in the
 evidence**. No language model is involved and none is needed — the explanation is a
@@ -249,7 +311,7 @@ Not available:
   sequence anomaly         sequence model not available
 ```
 
-### 6. AI Security Assistant
+### 7. AI Security Assistant
 
 Ask questions about **your own data**, in the ASSISTANT tab or via `POST /api/assistant`.
 
@@ -292,7 +354,7 @@ assistant_model = ""
 assistant_base_url = ""
 ```
 
-### 7. Incident grouping
+### 8. Incident grouping
 
 Five alerts about one PowerShell chain is five chances to shrug it off. One incident with
 five events is one decision.
@@ -605,6 +667,114 @@ python -c "import json;from ml.common import Registry;print(json.dumps(Registry(
 
 ---
 
+## Using it, feature by feature
+
+Everything below is reachable from the tray icon or the dashboard. Nothing needs the
+command line unless you are training models.
+
+### Watching files
+
+Matrix watches Desktop, Documents, Downloads, Pictures and Videos by default, plus any USB
+drive you plug in. It records create / modify / delete / rename with the full path, size and
+timestamp.
+
+**Change what is watched** by editing `watch_dirs` in `config.toml` (Settings → Edit config
+opens it). Whole-profile watching works but drowns in `AppData` churn, which is why the
+defaults are what they are.
+
+Three things get special treatment:
+
+- **Sensitive files.** `passport_scan.pdf`, `bank statement.pdf`, `id_rsa`, `vault.kdbx` and
+  similar score as sensitive. When one is copied to a USB stick or correlated with an
+  upload, the event is escalated to high severity. `project_backup.zip` deliberately is not
+  — one weak keyword is not enough.
+- **Mass deletion.** 25+ deletions inside a minute raises one high-severity alert instead of
+  25 medium ones. That is the shape a wiper or ransomware makes.
+- **Executables.** Any `.exe .dll .sys .scr .ocx .cpl .drv .efi` landing in a watched folder
+  is hashed and statically analysed by the malware model.
+
+### Watching the network
+
+Every outbound connection is recorded with the process, remote IP, port and reverse-DNS
+hostname. New listening ports are recorded too — that is how a backdoor announces itself.
+
+- **First-contact destinations.** When a process contacts somewhere it never has, you get an
+  `analysis/novel_destination` event. Browsers and OS telemetry are exempt, because they
+  legitimately contact new hosts constantly; the signal is `some-tool.exe` reaching
+  somewhere new.
+- **Destinations collapse** to their last two labels (`googlevideo.com`) or the IP's `/24`,
+  so CDNs minting a fresh hostname per request do not look novel forever.
+- **Possible uploads** are inferred when a watched file changes and an upload-capable
+  process opens a socket within 60 seconds. These are labelled `inferred` and render
+  differently — Windows does not expose which file went to which host, and this will not
+  pretend otherwise.
+
+### Watching startup and devices
+
+The highest-signal collector per line of code. Snapshot diffs of `HKCU`/`HKLM` Run keys,
+Winlogon, the Startup folders, auto-start services and scheduled tasks. Almost everything
+unwanted has to register somewhere in there to survive a reboot.
+
+USB and removable drives are recorded on arrival and removal, and are added to the watch
+list automatically while connected so you see what gets copied to them.
+
+### Watching processes
+
+Every process start with its command line, parent and Authenticode signature. Flagged as
+suspicious when it runs from Temp or Downloads, is unsigned, has a double extension
+(`invoice.pdf.exe`), or is a script host spawned by Office or a browser.
+
+Set `procs_log_all = false` in Settings if you only want the suspicious ones — process
+starts are about 11% of all events.
+
+### Reading the dashboard
+
+`http://127.0.0.1:8787`, or just click the tray icon.
+
+**Event tabs** (ALL, FILES, DOWNLOADS, NETWORK, UPLOADS, ANALYSIS, SECURITY, SYSMON) all
+share the same table: 50 rows a page, searchable, filterable by severity, exportable to CSV.
+The export covers everything matching your filters, not just the visible page. Live updates
+pause past page 1 so the table does not reshuffle while you read it.
+
+**INCIDENTS** is where to look first. Related events are grouped into one thing with one
+score — a PowerShell chain becomes one incident, not five alerts. Click one for the risk
+breakdown, the written explanation, and the event chain in order. The **Not available**
+block lists what was *not* checked, so a low score is never mistaken for a clean bill of
+health.
+
+**ASSISTANT** answers questions about your own data: *"what happened in the last hour"*,
+*"which processes behaved unusually today"*, *"summarize the latest incident"*. Every answer
+ships with the rows it was built from so you can check it. No language model is used by
+default — answers are composed directly from your database.
+
+**AI** shows model status with real metrics, inference worker health, and recent findings.
+A model that has never been evaluated shows *"not evaluated"* rather than a blank or a zero.
+
+### Notifications
+
+Toasts fire at medium severity and above, capped at 3 a minute with the overflow coalesced.
+Unzipping an archive into Downloads should not produce 400 popups.
+
+Settings → Notifications has a tick per event type. Unticking one silences the popup only —
+the event is still recorded and still appears on the dashboard. Types that can never reach
+your current threshold say so inline, so you do not silence something that was already
+quiet.
+
+### Pausing
+
+Right-click the tray icon → **Pause monitoring**, or the PAUSE button in the dashboard
+header. Nothing is recorded while paused. Useful when you are about to do something noisy
+and do not want it in your baseline.
+
+### Turning things off
+
+Settings → Trackers has a checkbox per collector. Turning one off stops its thread
+immediately; turning it back on starts a fresh one that re-baselines, so re-enabling
+`procs` does not report every running process as newly started.
+
+The AI layer, behaviour analysis, incident grouping and process profiling each have their
+own switch. Matrix works with all of them off — it is a recorder first.
+
 ## The dashboard
 
 `http://127.0.0.1:8787` — loopback only, and it rejects requests whose `Host` header is not
@@ -689,7 +859,7 @@ ml_shadow_mode = true
 | `%LOCALAPPDATA%\Matrix\matrix.db` | events, snapshots, `ml_predictions`; pruned after `retention_days` |
 | `%LOCALAPPDATA%\Matrix\history\matrix-YYYY-MM.csv` | append-only archive, flushed per row, **never pruned** |
 | `%LOCALAPPDATA%\Matrix\config.toml` | written on first run |
-| `ml/registry.json` | what is trained and what it scored |
+| `ml/registry.json` | what is trained and what it scored — created by training, not shipped |
 | `ml/<module>/models/` | artifacts, feature schemas, metadata (gitignored) |
 | `ml/reports/` | evaluation output (gitignored) |
 
@@ -704,13 +874,60 @@ survives the process being killed, which is the exact scenario this tool exists 
 python test_matrix.py
 ```
 
-Runs with **no dependencies installed** — 28 checks over the store and CSV mirror, snapshot
+Runs with **no dependencies installed** — 29 checks over the store and CSV mirror, snapshot
 diffing, upload correlation, config round-trip, destination novelty, volume baselining, the
 ML prediction cache, feature schemas, the model registry, graceful degradation, PE header
-parsing, EMBER's feature layout, window features and bucketing, sequence tokenising, assistant routing and grounding, risk fusion, explanation grounding, incident grouping,
+parsing, EMBER's feature layout, window features and bucketing, sequence tokenising, assistant routing and grounding, process profiles, risk fusion, explanation grounding, incident grouping,
 notification gating, settings validation and sensitive-file scoring.
 
 ---
+
+## Performance
+
+Measured on this machine (4 physical cores, 16.9 GB RAM), not estimated.
+`python -m ml.bench.measure` reproduces all of it.
+
+| | Measured |
+|---|---|
+| Startup to serving | **1.98 s** median (1.67–3.29 s) |
+| Resident memory | **51 MB** median, +8 MB for child processes |
+| CPU at steady state | **0.3–0.6%** of the machine, peak ~12% |
+| Event ingest capacity | **781–813 events/s**, ~1.2 ms each including the per-event CSV flush |
+| Observed event rate | ~7/s steady state — about **100× headroom** |
+| Storage | ~197 B/event in SQLite, ~92 B/event in CSV |
+| Dashboard API | 4–16 ms median per endpoint |
+| ML worker ready | **126 ms** |
+| PE scan | **~1.16 s** per executable (background thread, never blocks collection) |
+| Behaviour window score | **21 ms** median over 294 real predictions |
+| Sequence score | **1.15 ms** median over 2,050 real predictions |
+
+### Three things measurement changed
+
+**PE scans were 2.2 s; they are now 1.16 s.** TreeSHAP costs ~900 ms per file and `pescan`
+was requesting an explanation for every scan, including the ~99% that come back benign and
+whose explanation nobody will ever read. Explanations are now computed only when the verdict
+is not benign — roughly half the scan cost back, with no loss where it matters.
+
+**`/api/state` was 39.7 ms; it is now 10.1 ms.** `psutil.net_io_counters()` enumerates every
+adapter and costs ~9 ms, and the dashboard was paying it every 2 seconds for a throughput
+number that does not need sub-second freshness. Cached for 2 s.
+
+**The thin-history sequence model was 48% of all events.** `ml/anomalous_sequence` accounted
+for 2,050 of 4,251 rows in the database — a model the dashboard explicitly tells you to
+ignore, writing an event per hit into both SQLite and the permanent CSV archive. Thin-history
+models now record to `ml_predictions` only, so the AI page still shows them while the event
+stream stays readable.
+
+### Storage, honestly
+
+At the observed rate, storage is the resource worth watching, not CPU or memory:
+
+- SQLite grows ~120 MB/day, so the 90-day default retention implies a **~10 GB database**
+- The CSV archive is **never pruned** by design and grows ~56 MB/day
+
+Both figures were dominated by the sequence-model flood above. The other big lever is
+`procs_log_all = true`, which records every process start (~11% of events). Set it to
+`false` to keep only the suspicious ones.
 
 ## Limitations
 

@@ -10,15 +10,23 @@ from PIL import Image, ImageDraw
 from . import config
 
 
-def _icon_image() -> Image.Image:
-    """A green M drawn from line segments -- crisper than a bitmap font at 64px, and no
-    asset file to ship."""
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+def _icon_image(size: int = 64) -> Image.Image:
+    """The Matrix logo: a terminal-green M on a dark rounded tile.
+
+    Drawn from line segments rather than shipped as a bitmap, so it stays crisp at every
+    size Windows asks for -- 16px in the tray, 256px in Explorer. scripts/make_icon.py
+    calls this same function to build matrix.ico, which is why the executable icon and the
+    tray icon cannot drift apart.
+    """
+    scale = size / 64          # geometry below is authored at 64px
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle((2, 2, 61, 61), radius=10, fill=(4, 10, 8, 255),
-                        outline=(0, 255, 102, 120))
-    d.line([(16, 50), (16, 15), (32, 36), (48, 15), (48, 50)],
-           fill=(0, 255, 102, 255), width=6, joint="curve")
+    d.rounded_rectangle((2 * scale, 2 * scale, size - 3 * scale, size - 3 * scale),
+                        radius=max(2, int(10 * scale)), fill=(4, 10, 8, 255),
+                        outline=(0, 255, 102, 120), width=max(1, int(scale)))
+    d.line([(16 * scale, 50 * scale), (16 * scale, 15 * scale), (32 * scale, 36 * scale),
+            (48 * scale, 15 * scale), (48 * scale, 50 * scale)],
+           fill=(0, 255, 102, 255), width=max(2, int(6 * scale)), joint="curve")
     return img
 
 

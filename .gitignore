@@ -13,8 +13,11 @@ ml/reports/
 *.pt
 *.dat
 
-# The registry IS committed: it is small, and it records what was trained and scored.
-!ml/registry.json
+# The registry is NOT committed. It records models trained on THIS machine, pointing at
+# artifacts that are themselves gitignored -- a fresh clone would show three models as
+# "artifact missing". It is recreated by any training run, and Matrix treats an absent
+# registry as "nothing trained yet", which is the correct state for a new install.
+ml/registry.json
 
 # Local Matrix data (normally under %LOCALAPPDATA%, but MATRIX_HOME can point here)
 matrix.db
@@ -22,3 +25,8 @@ matrix.db-wal
 matrix.db-shm
 history/
 config.toml
+
+# PyInstaller build output. matrix.exe itself is committed so the repo ships a runnable
+# binary; build/ and dist/ are regenerable noise.
+build/
+dist/

@@ -13,7 +13,11 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from .appdir import APP_DIR
+
+# Beside the executable, so a retrained model can be dropped in without
+# rebuilding matrix.exe.
+REPO_ROOT = APP_DIR
 
 # ml.common is stdlib-only by contract, so this import works in the Matrix venv. If the ml
 # package is missing entirely (someone copied only matrix/), the bridge still constructs.

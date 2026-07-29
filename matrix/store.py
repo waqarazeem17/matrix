@@ -306,6 +306,11 @@ class Store:
                     "SELECT * FROM events WHERE severity='high' ORDER BY id DESC LIMIT 10"),
             }
 
+    def state_keys(self, kind: str) -> list[str]:
+        with self._lock:
+            return [r["key"] for r in self._db.execute(
+                "SELECT key FROM snapshots WHERE kind=?", (kind,))]
+
     def state_count(self, kind: str) -> int:
         with self._lock:
             return self._db.execute(

@@ -2,10 +2,17 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-ML_ROOT = Path(__file__).resolve().parent.parent
-REPO_ROOT = ML_ROOT.parent
+# Frozen-aware, and deliberately duplicated from matrix/appdir.py rather than imported:
+# ml/ must stay usable on its own for training, where matrix/ may not be importable.
+_FROZEN = bool(getattr(sys, "frozen", False))
+REPO_ROOT = (Path(sys.executable).resolve().parent if _FROZEN
+             else Path(__file__).resolve().parent.parent.parent)
+# Artifacts and the registry live beside the executable so retraining does not require a
+# rebuild -- never inside PyInstaller's temporary extraction directory.
+ML_ROOT = REPO_ROOT / "ml" if _FROZEN else Path(__file__).resolve().parent.parent
 
 REGISTRY_PATH = ML_ROOT / "registry.json"
 DATA_DIR = ML_ROOT / "data"        # downloaded datasets -- gitignored, can be many GB

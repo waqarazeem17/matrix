@@ -229,9 +229,11 @@ class Analyzer(Poller):
                      "top_sources": sorted({e["source"] for e in events})})
         if not result.get("anomalous"):
             return
+        if result.get("thin_history"):
+            return   # same reasoning as the sequence model: kept in ml_predictions only
         # Shadow mode is the default and it means exactly this: record and display, but do
-        # not let an unvalidated model raise severity. Same for a thin-history model.
-        shadow = bool(self.cfg.get("ml_shadow_mode", True)) or result.get("thin_history")
+        # not let an unvalidated model raise severity.
+        shadow = bool(self.cfg.get("ml_shadow_mode", True))
         self.store.add_event(
             "ml", "anomalous_window",
             severity="low" if shadow else "medium",
@@ -301,6 +303,13 @@ class Analyzer(Poller):
                      "in_top_k": result.get("in_top_k"),
                      "thin_history": result.get("thin_history")})
         shadow = bool(self.cfg.get("ml_shadow_mode", True)) or result.get("thin_history")
+        # A model trained on a thin history flags a large fraction of everything. Measured:
+        # ml/anomalous_sequence was 48% of ALL events in the database, for a signal the
+        # dashboard already tells you to ignore. The prediction is kept in ml_predictions
+        # so the AI page still shows it; it just stops flooding the event stream and the
+        # CSV archive until the model is trained on enough data to be worth reading.
+        if result.get("thin_history"):
+            return
         self.store.add_event(
             "ml", "anomalous_sequence",
             severity="low" if shadow else "medium", confidence="inferred",

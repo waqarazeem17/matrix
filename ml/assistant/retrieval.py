@@ -13,6 +13,17 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 
+def _detail(row: dict) -> dict:
+    import json
+    raw = row.get("detail")
+    if not raw or not isinstance(raw, str) or not raw.startswith("{"):
+        return {}
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return {}
+
+
 def _since(hours: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
 
@@ -67,6 +78,7 @@ def unusual_processes(store, hours: float = 24.0) -> dict:
                if e["kind"] in ("pe_malware", "pe_suspicious")]
     anomalies = [e for e in store.query(source="ml", since=since, limit=100)
                  if e["kind"] in ("anomalous_window", "anomalous_sequence")]
+    deviations = store.query(source="profile", kind="deviation", since=since, limit=50)
     by_process = store.count_by("process_name", since, 10)
     # Name the destination, not just the process. "updater.exe contacted mega.nz for the
     # first time" is actionable; "updater.exe contacted something new" is not.
@@ -85,9 +97,13 @@ def unusual_processes(store, hours: float = 24.0) -> dict:
             "flagged_by_pe_model": sorted({e.get("path") or "" for e in malware
                                            if e.get("path")}),
             "behaviour_anomalies": len(anomalies),
+            "profile_deviations": sorted({
+                f"{e.get('process_name')}: " + ", ".join(
+                    d.get("why", "") for d in (_detail(e).get("deviations") or [])[:2])
+                for e in deviations if e.get("process_name")})[:6],
             "busiest": {r["value"]: r["c"] for r in by_process},
         },
-        "rows": (suspicious + novel + malware + anomalies)[:20],
+        "rows": (suspicious + novel + malware + deviations + anomalies)[:20],
     }
 
 

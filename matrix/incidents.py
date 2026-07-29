@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 # Events notable enough to open an incident on their own.
 SEEDS = {
     ("ml", "pe_malware"), ("ml", "pe_suspicious"), ("ml", "anomalous_window"),
+    ("profile", "deviation"),
     ("procs", "suspicious"), ("persistence", "added"),
     ("correlate", "possible_upload"), ("analysis", "novel_destination"),
     ("analysis", "volume_spike"), ("files", "mass_delete"),
@@ -159,6 +160,13 @@ class IncidentEngine:
             if event.get("dest_port") and int(event["dest_port"]) not in (80, 443, 53, 123):
                 if int(event["dest_port"]) not in uncommon_ports:
                     uncommon_ports.append(int(event["dest_port"]))
+            if event["source"] == "profile" and event["kind"] == "deviation":
+                process_name = process_name or detail.get("process")
+                for deviation in detail.get("deviations") or []:
+                    why = deviation.get("why")
+                    if why and why not in process_reasons:
+                        process_reasons.append(why)
+
             if event["source"] == "procs" and event["kind"] == "suspicious":
                 process_name = event.get("process_name")
                 signature = detail.get("signature")

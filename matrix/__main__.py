@@ -11,8 +11,8 @@ import threading
 import time
 import webbrowser
 
-from . import (analyze, config, incidents, ml_bridge, mlworker, notify, pescan, rules,
-               server, supervisor, store as store_mod)
+from . import (analyze, config, incidents, ml_bridge, mlworker, notify, pescan,
+               profiles, rules, server, startup, supervisor, store as store_mod)
 
 
 def main(argv=None) -> int:
@@ -51,6 +51,10 @@ def main(argv=None) -> int:
 
     # Grouping runs on the insert path: it is a set lookup plus, when an incident
     # changes, one re-fusion. Cheap, and it means the dashboard is never stale.
+    # Profiles run before incidents so a deviation can join the incident it belongs to.
+    profiler = profiles.ProcessProfiler(store, cfg)
+    store.subscribe(profiler.on_event)
+
     incident_engine = incidents.IncidentEngine(store, cfg)
     store.subscribe(incident_engine.on_event)
 
@@ -71,13 +75,16 @@ def main(argv=None) -> int:
 
     httpd = server.serve(store, cfg, {"supervisor": sup, "analyzer": analyzer, "ml": ml,
                                        "incidents": incident_engine,
-                                       "assistant": assistant})
+                                       "assistant": assistant,
+                                       "profiler": profiler})
     url = f"http://127.0.0.1:{cfg['port']}/"
     store.add_event("system", "start", detail={
         "url": url, "watch_dirs": cfg["watch_dirs"],
         "sysmon": sup.sysmon_state, "collectors": running,
     })
+    registered, why = startup.ensure_registered(cfg)
     print(f"Matrix running -> {url}")
+    print(f"  autostart:  {'on' if registered else 'off'} ({why})")
     print(f"  collectors: {' '.join(running)}")
     ml_models = [m["name"] for m in ml.status()["models"] if m["available"]]
     print(f"  ai models:  {' '.join(ml_models) if ml_models else 'none trained yet'}")
@@ -96,6 +103,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        profiler.flush()   # persist observation counts before exit
         analyzer.stop()
         scanner.stop()
         worker.stop()

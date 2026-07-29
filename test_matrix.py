@@ -737,6 +737,86 @@ def test_assistant_is_grounded(tmp: Path) -> None:
     print("ok  assistant grounded in retrieved data")
 
 
+def test_process_profiles(tmp: Path) -> None:
+    from matrix.profiles import ProcessProfiler
+
+    store = new_store(tmp)
+    cfg = {"profiles": True, "profile_min_observations": 10, "profile_min_hours": 2,
+           "profile_min_days": 1}
+    profiler = ProcessProfiler(store, cfg)
+    store.subscribe(profiler.on_event)
+
+    def act(hour, parent="explorer.exe", exe=r"C:\Windows\System32\powershell.exe",
+            port=443, kind="started", day=20):
+        store.add_event("procs", kind, process_name="powershell.exe", process_path=exe,
+                        dest_port=port, ts_utc=f"2026-07-{day:02d}T{hour:02d}:00:00+00:00",
+                        detail={"parent": parent})
+
+    # Immature profile: everything is new, so nothing may be reported as a deviation.
+    for hour in (9, 10):
+        act(hour)
+    assert store.query(source="profile") == [], \
+        "an immature profile cannot call anything unprecedented"
+
+    # Build a profile across several days: same parent, same location, ordinary hours.
+    for day in (20, 21, 22):
+        for hour in range(9, 19):
+            act(hour, day=day)
+    assert profiler.mature("powershell.exe"), profiler.profile_of("powershell.exe")
+    before = len(store.query(source="profile"))
+
+    # Now deviate on one dimension: a parent it has never had.
+    act(11, parent="winword.exe")
+    hits = store.query(source="profile")
+    assert len(hits) == before + 1, "a new parent on a mature profile is a deviation"
+    detail = json.loads(hits[0]["detail"])
+    assert detail["deviations"][0]["dimension"] == "parent"
+    assert "winword.exe" in detail["deviations"][0]["why"]
+    assert detail["observations"] >= 10
+
+    # Two dimensions at once on a high-value process is the interesting case.
+    act(3, parent="winword.exe", exe=r"C:\Users\me\AppData\Local\Temp\powershell.exe",
+        port=4444)
+    latest = store.query(source="profile")[0]
+    dims = {d["dimension"] for d in json.loads(latest["detail"])["deviations"]}
+    assert {"location", "port"} <= dims, dims
+    assert latest["severity"] == "high", \
+        "several deviations at once on a shell is worth high severity"
+
+    # Repeating a now-known behaviour is not a deviation a second time.
+    count = len(store.query(source="profile"))
+    act(11, parent="winword.exe")
+    assert len(store.query(source="profile")) == count, "known values must not re-fire"
+
+    # Boring ports never enter the profile at all.
+    profile = profiler.profile_of("powershell.exe")
+    assert "443" not in profile["port"] and "4444" in profile["port"]
+    assert profile["mature"] and profile["high_value"]
+
+    # A different process has its own profile and is unaffected.
+    for hour in range(9, 20):
+        store.add_event("procs", "started", process_name="notepad.exe",
+                        process_path=r"C:\Windows\System32\notepad.exe",
+                        ts_utc=f"2026-07-20T{hour:02d}:00:00+00:00")
+    assert profiler.profile_of("notepad.exe")["observations"] == 11
+    assert not profiler.profile_of("notepad.exe")["high_value"]
+
+    # Profiles survive a restart -- they live in the snapshots table, not in memory.
+    reloaded = ProcessProfiler(store, cfg)
+    assert reloaded.profile_of("powershell.exe")["parent"] == \
+        profiler.profile_of("powershell.exe")["parent"]
+    assert reloaded.mature("powershell.exe")
+
+    cfg["profiles"] = False
+    act(4, parent="outlook.exe")
+    assert len(store.query(source="profile")) == count, "the toggle applies live"
+
+    summary = profiler.summary()
+    assert summary["mature"] >= 1 and summary["stats"]["deviations"] >= 2
+    store.close()
+    print("ok  process behaviour profiles")
+
+
 def test_risk_fusion() -> None:
     from ml.risk.config import CRITICAL_FLOOR, MAX_SINGLE_WEIGHT, TOTAL_WEIGHT, band
     from ml.risk.scorer import fuse
@@ -1094,6 +1174,7 @@ if __name__ == "__main__":
         test_pescan_without_venv(tmp / "k")
         test_incident_grouping(tmp / "l")
         test_assistant_is_grounded(tmp / "m")
+        test_process_profiles(tmp / "n")
     test_sequence_tokens()
     test_assistant_routing()
     test_risk_fusion()
