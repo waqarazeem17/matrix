@@ -26,6 +26,9 @@ matrix.db-shm
 history/
 config.toml
 
+# LinkedIn promo material (video, screenshots, caption) stays local and is never pushed
+linkedin/
+
 # PyInstaller build output. matrix.exe itself is committed so the repo ships a runnable
 # binary; build/ and dist/ are regenerable noise.
 build/
